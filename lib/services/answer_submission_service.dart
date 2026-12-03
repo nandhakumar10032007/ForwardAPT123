@@ -268,7 +268,7 @@ class AnswerSubmissionService {
       // 5. Prepare Firestore references.
 
       final userRef = _firestore.collection('users').doc(user.uid);
-
+      
 
 
       // User-side solved record:
@@ -399,7 +399,38 @@ class AnswerSubmissionService {
 
 
 
-        // 9. Calculate streak.
+        // 9. Calculate AQ points for the first successful solution.
+        // Question documents should contain a "difficulty" field.
+        // "level" is accepted as a fallback.
+        final String difficulty = (questionData['difficulty'] ??
+                questionData['level'] ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+
+        int aqPoints = 0;
+        switch (difficulty) {
+          case 'easy':
+            aqPoints = 5;
+            break;
+          case 'medium':
+            aqPoints = 8;
+            break;
+          case 'hard':
+            aqPoints = 10;
+            break;
+          default:
+            aqPoints = 0;
+            debugPrint('AQ not awarded: unknown difficulty [$difficulty]');
+        }
+
+        // If AQ is missing, treat the existing balance as zero.
+        // The update below automatically creates the AQ field.
+        final int oldAQ = (userData['AQ'] as num?)?.toInt() ?? 0;
+        final int newAQ = oldAQ + aqPoints;
+
+        // 10. Calculate streak.
 
         final int oldStreak =
 
@@ -487,13 +518,15 @@ class AnswerSubmissionService {
 
 
 
-        // 10. Update user document.
+        // 11. Update user document, including AQ.
 
         transaction.update(userRef, {
 
           'problemSolvedCount': newProblemCount,
 
           'streak': newStreak,
+
+          'AQ': newAQ,
 
           'lastSubmissionAt': FieldValue.serverTimestamp(),
 
@@ -503,7 +536,7 @@ class AnswerSubmissionService {
 
 
 
-        // 11. Save solved question under the user's topic-wise path.
+        // 12. Save solved question under the user's topic-wise path.
 
         transaction.set(userSolvedRef, {
 
@@ -517,7 +550,7 @@ class AnswerSubmissionService {
 
 
 
-        // 12. Save student details under the question's solved subcollection.
+        // 13. Save student details under the question's solved subcollection.
 
         transaction.set(questionSolvedRef, {
 

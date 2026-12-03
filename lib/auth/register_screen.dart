@@ -1,6 +1,20 @@
+
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+
+// =====================================================
+// NAME ALREADY EXISTS EXCEPTION
+// =====================================================
+
+class _NameAlreadyTakenException implements Exception {}
+
+// =====================================================
+// REGISTER SCREEN
+// =====================================================
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -19,11 +33,158 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool obscurePassword = true;
   bool obscureConfirmPassword = true;
 
+  // Name availability state
+  String? nameError;
+  bool isCheckingName = false;
+
+  Timer? nameCheckTimer;
+  int nameCheckRequest = 0;
+
+  // =====================================================
+  // NORMALIZE NAME
+  // =====================================================
+
+  String normalizeName(String name) {
+    return name.trim().toLowerCase();
+  }
+
+  // =====================================================
+  // GENERATE FIRESTORE DOCUMENT ID
+  // =====================================================
+
+  String getNameDocumentId(String normalizedName) {
+    return base64Url.encode(
+      utf8.encode(normalizedName),
+    );
+  }
+
+  // =====================================================
+  // LIVE NAME AVAILABILITY CHECK
+  // =====================================================
+
+  void checkNameAvailability(String value) {
+    nameCheckTimer?.cancel();
+
+    final int currentRequest = ++nameCheckRequest;
+
+    final String name = value.trim();
+
+    if (name.isEmpty) {
+      setState(() {
+        nameError = null;
+        isCheckingName = false;
+      });
+      return;
+    }
+
+    setState(() {
+      nameError = null;
+      isCheckingName = true;
+    });
+
+    nameCheckTimer = Timer(
+      const Duration(milliseconds: 400),
+      () async {
+        try {
+          final String normalizedName = normalizeName(name);
+
+          final String documentId =
+              getNameDocumentId(normalizedName);
+
+          final snapshot = await FirebaseFirestore.instance
+              .collection('usernames')
+              .doc(documentId)
+              .get();
+
+          if (!mounted ||
+              currentRequest != nameCheckRequest) {
+            return;
+          }
+
+          // Ignore outdated results.
+          if (normalizeName(nameController.text) !=
+              normalizedName) {
+            return;
+          }
+
+          setState(() {
+            nameError = snapshot.exists
+                ? 'Already exist username'
+                : null;
+
+            isCheckingName = false;
+          });
+        } catch (e) {
+          debugPrint('NAME CHECK ERROR: $e');
+
+          if (!mounted ||
+              currentRequest != nameCheckRequest) {
+            return;
+          }
+
+          setState(() {
+            nameError =
+                'Could not verify name. Please try again.';
+            isCheckingName = false;
+          });
+        }
+      },
+    );
+  }
+
+  // =====================================================
+  // FINAL NAME AVAILABILITY CHECK
+  // =====================================================
+
+  Future<bool> verifyNameAvailability(
+    String normalizedName,
+  ) async {
+    final String documentId =
+        getNameDocumentId(normalizedName);
+
+    final snapshot = await FirebaseFirestore.instance
+        .collection('usernames')
+        .doc(documentId)
+        .get();
+
+    if (snapshot.exists) {
+      if (mounted) {
+        setState(() {
+          nameError = 'Already exist username';
+          isCheckingName = false;
+        });
+      }
+
+      return false;
+    }
+
+    if (mounted) {
+      setState(() {
+        nameError = null;
+        isCheckingName = false;
+      });
+    }
+
+    return true;
+  }
+
+  // =====================================================
+  // REGISTER
+  // =====================================================
+
   Future<void> register() async {
-    final name = nameController.text.trim();
-    final email = emailController.text.trim();
-    final password = passwordController.text;
-    final confirmPassword = confirmPasswordController.text;
+    final String name = nameController.text.trim();
+
+    final String email = emailController.text.trim();
+
+    final String password = passwordController.text;
+
+    final String confirmPassword =
+        confirmPasswordController.text;
+
+    // -----------------------------------------------------
+    // 1. FIELD VALIDATION
+    // -----------------------------------------------------
 
     if (name.isEmpty ||
         email.isEmpty ||
@@ -43,16 +204,45 @@ class _RegisterScreenState extends State<RegisterScreen> {
       return;
     }
 
+    final String normalizedName = normalizeName(name);
+
+    if (normalizedName.isEmpty) {
+      showMessage('Please enter a valid name.');
+      return;
+    }
+
+    if (isLoading) return;
+
+    nameCheckTimer?.cancel();
+    nameCheckRequest++;
+
     setState(() {
       isLoading = true;
+      isCheckingName = false;
     });
 
     User? createdUser;
 
+    final String nameDocumentId =
+        getNameDocumentId(normalizedName);
+
     try {
-      // ------------------------------------------------------------
-      // 1. Create account in Firebase Authentication
-      // ------------------------------------------------------------
+      // -----------------------------------------------------
+      // 2. CHECK NAME BEFORE CREATING ACCOUNT
+      // -----------------------------------------------------
+
+      final bool isNameAvailable =
+          await verifyNameAvailability(normalizedName);
+
+      if (!isNameAvailable) {
+        showMessage('This name is already taken.');
+        return;
+      }
+
+      // -----------------------------------------------------
+      // 3. CREATE FIREBASE AUTHENTICATION ACCOUNT
+      // -----------------------------------------------------
+
       final credential =
           await FirebaseAuth.instance.createUserWithEmailAndPassword(
         email: email,
@@ -65,64 +255,136 @@ class _RegisterScreenState extends State<RegisterScreen> {
         throw Exception('User account could not be created.');
       }
 
-      // ------------------------------------------------------------
-      // 2. Save display name in Firebase Authentication
-      // ------------------------------------------------------------
+      // -----------------------------------------------------
+      // 4. UPDATE DISPLAY NAME
+      // -----------------------------------------------------
+
       await createdUser.updateDisplayName(name);
 
-      // ------------------------------------------------------------
-      // 3. Create the student's Firestore document
-      //
-      // Document ID = Firebase Authentication UID
-      // ------------------------------------------------------------
-      await FirebaseFirestore.instance
+      // -----------------------------------------------------
+      // 5. FIRESTORE REFERENCES
+      // -----------------------------------------------------
+
+      final firestore = FirebaseFirestore.instance;
+
+      final nameRef = firestore
+          .collection('usernames')
+          .doc(nameDocumentId);
+
+      final userRef = firestore
           .collection('users')
-          .doc(createdUser.uid)
-          .set({
-        'userName': name,
-        'gmail': email,
-        'createdAt': FieldValue.serverTimestamp(),
-        'streak': 0,
-        'lastSubmissionAt': null,
-        'problemSolvedCount': 0,
-        'role': 'user',
+          .doc(createdUser.uid);
+
+      // -----------------------------------------------------
+      // 6. ATOMIC NAME CHECK AND USER REGISTRATION
+      // -----------------------------------------------------
+
+      await firestore.runTransaction((transaction) async {
+        final nameSnapshot =
+            await transaction.get(nameRef);
+
+        // Final duplicate protection.
+        if (nameSnapshot.exists) {
+          throw _NameAlreadyTakenException();
+        }
+
+        // Save unique name index.
+        transaction.set(nameRef, {
+          'uid': createdUser!.uid,
+          'name': name,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        // Existing users collection structure.
+        transaction.set(userRef, {
+          'userName': name,
+          'gmail': email,
+          'createdAt': FieldValue.serverTimestamp(),
+          'streak': 0,
+          'lastSubmissionAt': null,
+          'problemSolvedCount': 0,
+          'AQ': 0,
+          'role': 'user',
+        });
       });
+
+      // -----------------------------------------------------
+      // 7. REGISTRATION SUCCESS
+      // -----------------------------------------------------
 
       if (!mounted) return;
 
       showMessage('Account created successfully!');
 
-      // ------------------------------------------------------------
-      // 4. Go to student home
-      // ------------------------------------------------------------
+      // -----------------------------------------------------
+      // 8. NAVIGATE TO STUDENT HOME
+      // -----------------------------------------------------
+
       Navigator.pushReplacementNamed(context, '/home');
+
+    } on _NameAlreadyTakenException {
+      // -----------------------------------------------------
+      // DUPLICATE NAME
+      // -----------------------------------------------------
+
+      await rollbackRegistration(
+        createdUser,
+        nameDocumentId,
+      );
+
+      if (mounted) {
+        setState(() {
+          nameError = 'Already exist username';
+        });
+
+        showMessage('This name is already taken.');
+      }
+
     } on FirebaseAuthException catch (e) {
+      // -----------------------------------------------------
+      // FIREBASE AUTHENTICATION ERRORS
+      // -----------------------------------------------------
+
+      await rollbackRegistration(
+        createdUser,
+        nameDocumentId,
+      );
+
       String message = 'Registration failed.';
 
       if (e.code == 'email-already-in-use') {
-        message = 'An account already exists with this email.';
+        message = 'An account already exists with this Gmail.';
       } else if (e.code == 'invalid-email') {
         message = 'Please enter a valid email.';
       } else if (e.code == 'weak-password') {
         message = 'Password is too weak.';
+      } else if (e.code == 'network-request-failed') {
+        message =
+            'Network error. Please check your internet connection.';
       }
 
-      showMessage(message);
+      if (mounted) {
+        showMessage(message);
+      }
+
     } catch (e) {
-      // ------------------------------------------------------------
-      // If Firestore fails after Authentication succeeded,
-      // try to remove the newly created Auth account so we don't
-      // leave an incomplete registration.
-      // ------------------------------------------------------------
-      if (createdUser != null) {
-        try {
-          await createdUser.delete();
-        } catch (_) {
-          // Ignore cleanup failure.
-        }
+      // -----------------------------------------------------
+      // OTHER ERRORS
+      // -----------------------------------------------------
+
+      debugPrint('REGISTRATION ERROR: $e');
+
+      await rollbackRegistration(
+        createdUser,
+        nameDocumentId,
+      );
+
+      if (mounted) {
+        showMessage(
+          'Could not create your account. Please try again.',
+        );
       }
 
-      showMessage('Could not save your account. Please try again.');
     } finally {
       if (mounted) {
         setState(() {
@@ -132,7 +394,63 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
+  // =====================================================
+  // ROLLBACK FAILED REGISTRATION
+  // =====================================================
+
+  Future<void> rollbackRegistration(
+    User? user,
+    String nameDocumentId,
+  ) async {
+    if (user == null) return;
+
+    final firestore = FirebaseFirestore.instance;
+
+    final nameRef = firestore
+        .collection('usernames')
+        .doc(nameDocumentId);
+
+    final userRef = firestore
+        .collection('users')
+        .doc(user.uid);
+
+    // Remove only records owned by this account.
+    try {
+      await firestore.runTransaction((transaction) async {
+        final nameSnapshot =
+            await transaction.get(nameRef);
+
+        final userSnapshot =
+            await transaction.get(userRef);
+
+        if (nameSnapshot.exists &&
+            nameSnapshot.data()?['uid'] == user.uid) {
+          transaction.delete(nameRef);
+        }
+
+        if (userSnapshot.exists) {
+          transaction.delete(userRef);
+        }
+      });
+    } catch (e) {
+      debugPrint('FIRESTORE ROLLBACK ERROR: $e');
+    }
+
+    // Delete newly created authentication account.
+    try {
+      await user.delete();
+    } catch (e) {
+      debugPrint('AUTH ROLLBACK ERROR: $e');
+    }
+  }
+
+  // =====================================================
+  // SHOW MESSAGE
+  // =====================================================
+
   void showMessage(String message) {
+    if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -140,14 +458,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
+  // =====================================================
+  // DISPOSE CONTROLLERS
+  // =====================================================
+
   @override
   void dispose() {
+    nameCheckTimer?.cancel();
+
     nameController.dispose();
     emailController.dispose();
     passwordController.dispose();
     confirmPasswordController.dispose();
+
     super.dispose();
   }
+
+  // =====================================================
+  // UI
+  // =====================================================
 
   @override
   Widget build(BuildContext context) {
@@ -163,6 +492,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Logo
                   const Icon(
                     Icons.school_rounded,
                     size: 72,
@@ -170,6 +500,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                   const SizedBox(height: 20),
 
+                  // App Name
                   const Text(
                     'Create Account',
                     textAlign: TextAlign.center,
@@ -191,18 +522,47 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                   const SizedBox(height: 32),
 
+                  // NAME WITH LIVE VALIDATION
                   TextField(
                     controller: nameController,
                     textCapitalization: TextCapitalization.words,
-                    decoration: const InputDecoration(
+                    onChanged: checkNameAvailability,
+                    decoration: InputDecoration(
                       labelText: 'Name',
-                      prefixIcon: Icon(Icons.person_outline),
-                      border: OutlineInputBorder(),
+                      labelStyle: TextStyle(
+                        color: nameError != null
+                            ? Colors.red
+                            : null,
+                      ),
+                      prefixIcon: const Icon(
+                        Icons.person_outline,
+                      ),
+                      border: const OutlineInputBorder(),
+                      errorText: nameError,
+                      suffixIcon: isCheckingName
+                          ? const Padding(
+                              padding: EdgeInsets.all(14),
+                              child: SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            )
+                          : nameError == null &&
+                                  nameController.text.trim().isNotEmpty
+                              ? const Icon(
+                                  Icons.check_circle_outline,
+                                  color: Colors.green,
+                                )
+                              : null,
                     ),
                   ),
 
                   const SizedBox(height: 16),
 
+                  // EMAIL
                   TextField(
                     controller: emailController,
                     keyboardType: TextInputType.emailAddress,
@@ -215,12 +575,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                   const SizedBox(height: 16),
 
+                  // PASSWORD
                   TextField(
                     controller: passwordController,
                     obscureText: obscurePassword,
                     decoration: InputDecoration(
                       labelText: 'Password',
-                      prefixIcon: const Icon(Icons.lock_outline),
+                      prefixIcon: const Icon(
+                        Icons.lock_outline,
+                      ),
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         onPressed: () {
@@ -239,12 +602,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                   const SizedBox(height: 16),
 
+                  // CONFIRM PASSWORD
                   TextField(
                     controller: confirmPasswordController,
                     obscureText: obscureConfirmPassword,
                     decoration: InputDecoration(
                       labelText: 'Confirm Password',
-                      prefixIcon: const Icon(Icons.lock_outline),
+                      prefixIcon: const Icon(
+                        Icons.lock_outline,
+                      ),
                       border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         onPressed: () {
@@ -264,6 +630,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                   const SizedBox(height: 24),
 
+                  // CREATE ACCOUNT BUTTON
                   SizedBox(
                     height: 52,
                     child: FilledButton(
@@ -272,7 +639,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ? const SizedBox(
                               height: 24,
                               width: 24,
-                              child: CircularProgressIndicator(),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
                             )
                           : const Text(
                               'Create Account',
@@ -286,13 +655,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
                   const SizedBox(height: 16),
 
+                  // LOGIN NAVIGATION
                   TextButton(
-                    onPressed: () {
-                      Navigator.pushReplacementNamed(
-                        context,
-                        '/login',
-                      );
-                    },
+                    onPressed: isLoading
+                        ? null
+                        : () {
+                            Navigator.pushReplacementNamed(
+                              context,
+                              '/login',
+                            );
+                          },
                     child: const Text(
                       'Already have an account? Login',
                     ),

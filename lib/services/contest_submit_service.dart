@@ -374,7 +374,7 @@ class ContestSubmitService {
           bool awardBonus = false;
 
           if (difficulty == 'hard') {
-            final hardIds = ['H01', 'H02', 'H03'];
+            final hardIds = ['H04', 'H05', 'H06'];
 
             final hardSnapshots = <String, DocumentSnapshot<Map<String, dynamic>>>{};
 

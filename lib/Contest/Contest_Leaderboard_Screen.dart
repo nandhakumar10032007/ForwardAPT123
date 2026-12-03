@@ -96,13 +96,18 @@ class ContestLeaderboardService {
         );
       }
 
-      if (rawLastSubmission is! Timestamp) {
-        throw Exception(
-          'Last_Submission_Time is missing or invalid for participant '
-          '${registrationDoc.id}. No ranks were created.',
-        );
-      }
+      // Ignore participants who never submitted an answer.
+if (rawLastSubmission == null) {
+  continue;
+}
 
+// Reject only invalid, non-null timestamps.
+if (rawLastSubmission is! Timestamp) {
+  throw Exception(
+    'Last_Submission_Time is invalid for participant '
+    '${registrationDoc.id}. No ranks were created.',
+  );
+}
       final rawName =
           registration['User_Name'] ?? registration['Username'] ?? 'Participant';
       final name = rawName.toString().trim();

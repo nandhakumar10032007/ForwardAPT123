@@ -49,8 +49,26 @@ class _LoginScreenState extends State<LoginScreen> {
       }
 
       final userData = userSnapshot.data()!;
-
       final String today = getTodayIST();
+
+      // -----------------------------------------------------
+      // AQ LOGIN REWARD: +2 ONCE PER IST CALENDAR DAY
+      // -----------------------------------------------------
+
+      final String? lastAQLoginDate =
+          userData['lastAQLoginDate']?.toString();
+
+      final int currentAQ =
+          (userData['AQ'] as num?)?.toInt() ?? 0;
+
+      final bool shouldAwardLoginAQ = lastAQLoginDate != today;
+
+      final int newAQ =
+          currentAQ + (shouldAwardLoginAQ ? 2 : 0);
+
+      // -----------------------------------------------------
+      // EXISTING STREAK CHECKING LOGIC
+      // -----------------------------------------------------
 
       final String? lastActiveDate =
           userData['lastActiveDate']?.toString();
@@ -58,41 +76,47 @@ class _LoginScreenState extends State<LoginScreen> {
       final int currentStreak =
           (userData['streak'] as num?)?.toInt() ?? 0;
 
+      int? newStreak;
+
       // User has never solved a question.
       if (lastActiveDate == null || lastActiveDate.isEmpty) {
         if (currentStreak != 0) {
-          transaction.update(userRef, {
-            'streak': 0,
-          });
+          newStreak = 0;
         }
+      } else if (lastActiveDate != today) {
+        // Calculate difference between IST calendar dates.
+        final DateTime todayDate = DateTime.parse(today);
+        final DateTime previousDate =
+            DateTime.tryParse(lastActiveDate) ?? DateTime(2000, 1, 1);
 
-        return;
+        final int difference =
+            todayDate.difference(previousDate).inDays;
+
+        // Yesterday: streak is still active.
+        if (difference != 1 && (difference > 1 || difference < 0)) {
+          // More than one day: streak has expired.
+          newStreak = 0;
+        }
       }
 
-      // Same-day login: keep streak.
-      if (lastActiveDate == today) {
-        return;
+      // -----------------------------------------------------
+      // UPDATE USER DOCUMENT
+      // -----------------------------------------------------
+
+      final Map<String, dynamic> updates = {
+        // Creates AQ automatically if it does not already exist.
+        'AQ': newAQ,
+      };
+
+      if (shouldAwardLoginAQ) {
+        updates['lastAQLoginDate'] = today;
       }
 
-      // Calculate difference between IST calendar dates.
-      final DateTime todayDate = DateTime.parse(today);
-      final DateTime previousDate =
-          DateTime.tryParse(lastActiveDate) ?? DateTime(2000, 1, 1);
-
-      final int difference =
-          todayDate.difference(previousDate).inDays;
-
-      // Yesterday: streak is still active.
-      if (difference == 1) {
-        return;
+      if (newStreak != null) {
+        updates['streak'] = newStreak;
       }
 
-      // More than one day: streak has expired.
-      if (difference > 1 || difference < 0) {
-        transaction.update(userRef, {
-          'streak': 0,
-        });
-      }
+      transaction.update(userRef, updates);
     });
   }
 

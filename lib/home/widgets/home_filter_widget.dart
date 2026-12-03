@@ -1,3 +1,4 @@
+
 import 'package:flutter/material.dart';
 
 class HomeFilterWidget extends StatelessWidget {
@@ -26,8 +27,18 @@ class HomeFilterWidget extends StatelessWidget {
   static const Color _text = Color(0xFF171923);
   static const Color _muted = Color(0xFF777A87);
 
-  static const List<String> difficulties = ['All', 'Easy', 'Medium', 'Hard'];
-  static const List<String> statuses = ['Unsolved', 'Solved', 'Both'];
+  static const List<String> difficulties = [
+    'All',
+    'Easy',
+    'Medium',
+    'Hard',
+  ];
+
+  static const List<String> statuses = [
+    'Unsolved',
+    'Solved',
+    'Both',
+  ];
 
   List<String> get _topicOptions => [
         'All Topics',
@@ -42,7 +53,9 @@ class HomeFilterWidget extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE5E6EB)),
+        border: Border.all(
+          color: const Color(0xFFE5E6EB),
+        ),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.025),
@@ -54,6 +67,8 @@ class HomeFilterWidget extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+
+          // HEADER
           Row(
             children: [
               Container(
@@ -91,15 +106,27 @@ class HomeFilterWidget extends StatelessWidget {
               ),
             ],
           ),
+
           const SizedBox(height: 22),
-          _sectionTitle(Icons.category_outlined, 'Topic'),
+
+          // TOPIC
+          _sectionTitle(
+            Icons.category_outlined,
+            'Topic',
+          ),
+
           const SizedBox(height: 9),
+
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 13),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 13,
+            ),
             decoration: BoxDecoration(
               color: _background,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFE5E6EB)),
+              border: Border.all(
+                color: const Color(0xFFE5E6EB),
+              ),
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
@@ -127,14 +154,24 @@ class HomeFilterWidget extends StatelessWidget {
                   );
                 }).toList(),
                 onChanged: (value) {
-                  if (value != null) onTopicChanged(value);
+                  if (value != null) {
+                    onTopicChanged(value);
+                  }
                 },
               ),
             ),
           ),
+
           const SizedBox(height: 22),
-          _sectionTitle(Icons.speed_rounded, 'Difficulty'),
+
+          // DIFFICULTY
+          _sectionTitle(
+            Icons.speed_rounded,
+            'Difficulty',
+          ),
+
           const SizedBox(height: 11),
+
           Wrap(
             spacing: 8,
             runSpacing: 9,
@@ -146,21 +183,26 @@ class HomeFilterWidget extends StatelessWidget {
               );
             }).toList(),
           ),
+
           const SizedBox(height: 22),
-          _sectionTitle(Icons.check_circle_outline_rounded, 'Solved Status'),
+
+          // SOLVED STATUS
+          _sectionTitle(
+            Icons.check_circle_outline_rounded,
+            'Solved Status',
+          ),
+
           const SizedBox(height: 11),
-          Row(
+
+          // RESPONSIVE STATUS BUTTONS
+          Wrap(
+            spacing: 8,
+            runSpacing: 9,
             children: statuses.map((status) {
-              return Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(right: status == 'Both' ? 0 : 8),
-                  child: _filterChip(
-                    label: status,
-                    selected: selectedStatus == status,
-                    expanded: true,
-                    onTap: () => onStatusChanged(status),
-                  ),
-                ),
+              return _filterChip(
+                label: status,
+                selected: selectedStatus == status,
+                onTap: () => onStatusChanged(status),
               );
             }).toList(),
           ),
@@ -169,10 +211,18 @@ class HomeFilterWidget extends StatelessWidget {
     );
   }
 
-  Widget _sectionTitle(IconData icon, String title) {
+  // SECTION TITLE
+  Widget _sectionTitle(
+    IconData icon,
+    String title,
+  ) {
     return Row(
       children: [
-        Icon(icon, size: 17, color: _muted),
+        Icon(
+          icon,
+          size: 17,
+          color: _muted,
+        ),
         const SizedBox(width: 7),
         Text(
           title,
@@ -186,11 +236,11 @@ class HomeFilterWidget extends StatelessWidget {
     );
   }
 
+  // FILTER CHIP
   Widget _filterChip({
     required String label,
     required bool selected,
     required VoidCallback onTap,
-    bool expanded = false,
   }) {
     return Material(
       color: selected ? _primary : _background,
@@ -199,20 +249,27 @@ class HomeFilterWidget extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(11),
         child: Container(
-          width: expanded ? double.infinity : null,
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+          padding: const EdgeInsets.symmetric(
+            horizontal: 15,
+            vertical: 11,
+          ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(11),
             border: Border.all(
-              color: selected ? _primary : const Color(0xFFE5E6EB),
+              color: selected
+                  ? _primary
+                  : const Color(0xFFE5E6EB),
             ),
           ),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                const Icon(Icons.check_rounded, color: Colors.white, size: 15),
+                const Icon(
+                  Icons.check_rounded,
+                  color: Colors.white,
+                  size: 15,
+                ),
                 const SizedBox(width: 5),
               ],
               Text(

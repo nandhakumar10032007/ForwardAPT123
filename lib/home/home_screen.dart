@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../screens/question_detailed_view_screen.dart';
 import '../Topics.dart';
 import 'widgets/home_filter_widget.dart';
+import '../Profile/profile_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -26,7 +27,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String _userName = 'Username';
   int _streak = 0;
-  int _problemSolvedCount = 0;
 
   List<Map<String, dynamic>> _questions = [];
 
@@ -65,14 +65,12 @@ class _HomeScreenState extends State<HomeScreen> {
       final name = data?['userName']?.toString().trim();
 
       final streak = _readInt(data?['streak']);
-      final solvedCount = _readInt(data?['problemSolvedCount']);
 
       setState(() {
         _userName =
             name != null && name.isNotEmpty ? name : 'Username';
 
         _streak = streak < 0 ? 0 : streak;
-        _problemSolvedCount = solvedCount < 0 ? 0 : solvedCount;
       });
     });
   }
@@ -83,66 +81,6 @@ class _HomeScreenState extends State<HomeScreen> {
     if (value is num) return value.toInt();
 
     return int.tryParse(value?.toString() ?? '') ?? 0;
-  }
-
-  // ============================================================
-  // PROBLEMS SOLVED CARD
-  // ============================================================
-
-  Widget _buildSolvedCountCard() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(
-        horizontal: 16,
-        vertical: 14,
-      ),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: const Color(0xFFE5E6EB),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEDEBFF),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Icon(
-              Icons.task_alt_rounded,
-              color: Color(0xFF4F46E5),
-              size: 23,
-            ),
-          ),
-
-          const SizedBox(width: 12),
-
-          const Expanded(
-            child: Text(
-              'Problems solved',
-              style: TextStyle(
-                color: Color(0xFF777A87),
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-
-          Text(
-            '$_problemSolvedCount',
-            style: const TextStyle(
-              color: Color(0xFF171923),
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   // ============================================================
@@ -431,7 +369,14 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 10),
 
           GestureDetector(
-            onTap: _showProfileMenu,
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const ProfileScreen(),
+                ),
+              );
+            },
             child: Container(
               width: 46,
               height: 46,
@@ -484,9 +429,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          const SizedBox(height: 18),
-
-          _buildSolvedCountCard(),
         ],
       ),
     );
@@ -1202,147 +1144,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         );
       },
-    );
-  }
-
-  // ============================================================
-  // PROFILE MENU
-  // ============================================================
-
-  void _showProfileMenu() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) {
-        return Container(
-          padding: const EdgeInsets.all(20),
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(
-              top: Radius.circular(26),
-            ),
-          ),
-          child: SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const CircleAvatar(
-                  radius: 34,
-                  backgroundColor: Color(0xFFEDEBFF),
-                  child: Icon(
-                    Icons.person_rounded,
-                    size: 36,
-                    color: Color(0xFF4F46E5),
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-
-                Text(
-                  _userName,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF171923),
-                  ),
-                ),
-
-                const SizedBox(height: 4),
-
-                const Text(
-                  'Keep learning and moving forward 🚀',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF777A87),
-                  ),
-                ),
-
-                const SizedBox(height: 20),
-
-                _profileOption(
-                  sheetContext,
-                  Icons.person_outline_rounded,
-                  'View Profile',
-                ),
-
-                _profileOption(
-                  sheetContext,
-                  Icons.settings_outlined,
-                  'Settings',
-                ),
-
-                ListTile(
-                  leading: const Icon(
-                    Icons.logout_rounded,
-                    color: Colors.red,
-                  ),
-                  title: const Text('Log Out'),
-                  onTap: () async {
-                    Navigator.pop(sheetContext);
-
-                    await FirebaseAuth.instance.signOut();
-
-                    if (!mounted) return;
-
-                    Navigator.pushNamedAndRemoveUntil(
-                      context,
-                      '/login',
-                      (route) => false,
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  // ============================================================
-  // PROFILE OPTION
-  // ============================================================
-
-  Widget _profileOption(
-    BuildContext sheetContext,
-    IconData icon,
-    String title,
-  ) {
-    return ListTile(
-      onTap: () {
-        Navigator.pop(sheetContext);
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$title will be connected next 🚀'),
-          ),
-        );
-      },
-      leading: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: const Color(0xFFF0EFFF),
-          borderRadius: BorderRadius.circular(11),
-        ),
-        child: Icon(
-          icon,
-          color: const Color(0xFF4F46E5),
-          size: 21,
-        ),
-      ),
-      title: Text(
-        title,
-        style: const TextStyle(
-          color: Color(0xFF292B35),
-          fontSize: 14,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      trailing: const Icon(
-        Icons.chevron_right_rounded,
-        color: Color(0xFF9A9DA8),
-      ),
     );
   }
 }

@@ -714,9 +714,9 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
       case 'fraction':
         return const _AnswerTypeInfo(label: 'Fraction', format: 'Numerator/denominator (p/q)', example: '3/4');
       case 'mixedfraction': case 'mixednumber':
-        return const _AnswerTypeInfo(label: 'Mixed Fraction', format: 'Whole number followed by a fraction', example: '5 1/2');
+        return const _AnswerTypeInfo(label: 'Mixed Fraction', format: 'Combination of a whole number and a fraction seperated by the symbol "-"', example: '5-1/2');
       case 'radio': case 'ratio':
-        return const _AnswerTypeInfo(label: 'Ratio', format: 'Two values separated by a colon (a:b)', example: '5:17');
+        return const _AnswerTypeInfo(label: 'Ratio', format: 'Two or more values separated by a colon (a:b)', example: '5:17 or 5:17:3');
       case 'exponent': case 'exponential':
         return const _AnswerTypeInfo(label: 'Exponent', format: 'Base^exponent', example: '2^3');
       case 'integer':

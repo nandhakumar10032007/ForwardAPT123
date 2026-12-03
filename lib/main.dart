@@ -43,7 +43,6 @@ class ForwardAPT extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFFF7F8FC),
       ),
 
-      // Authentication decides the first screen.
       home: const AuthGate(),
 
       routes: {
@@ -70,20 +69,88 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   final Map<String, Future<String?>> _roleFutures = {};
 
+  // =====================================================
+  // GET CURRENT IST DATE
+  // =====================================================
+
+  String getTodayIST() {
+    final DateTime istNow = DateTime.now()
+        .toUtc()
+        .add(const Duration(hours: 5, minutes: 30));
+
+    return '${istNow.year.toString().padLeft(4, '0')}-'
+        '${istNow.month.toString().padLeft(2, '0')}-'
+        '${istNow.day.toString().padLeft(2, '0')}';
+  }
+
+  // =====================================================
+  // CHECK LOGIN AQ AND GET USER ROLE
+  // =====================================================
+
   Future<String?> getUserRole(String uid) {
     return _roleFutures.putIfAbsent(uid, () async {
-      final document = await FirebaseFirestore.instance
+      final userRef = FirebaseFirestore.instance
           .collection('users')
-          .doc(uid)
-          .get();
+          .doc(uid);
 
-      if (!document.exists) {
-        return null;
-      }
+      return FirebaseFirestore.instance.runTransaction<String?>(
+        (transaction) async {
+          final document = await transaction.get(userRef);
 
-      return document.data()?['role']?.toString() ?? 'user';
+          if (!document.exists) {
+            return null;
+          }
+
+          final userData = document.data()!;
+          final String role =
+              userData['role']?.toString() ?? 'user';
+
+          final String today = getTodayIST();
+
+          // ---------------------------------------------
+          // LOGIN AQ: +2 ONCE PER IST CALENDAR DAY
+          // ---------------------------------------------
+
+          final String? lastAQLoginDate =
+              userData['lastAQLoginDate']?.toString();
+
+          final int currentAQ =
+              (userData['AQ'] as num?)?.toInt() ?? 0;
+
+          final bool shouldAwardAQ =
+              lastAQLoginDate != today;
+
+          if (shouldAwardAQ) {
+            final int newAQ = currentAQ + 2;
+
+            transaction.update(userRef, {
+              'AQ': newAQ,
+              'lastAQLoginDate': today,
+            });
+
+            debugPrint('========== LOGIN AQ ==========');
+            debugPrint('User ID: $uid');
+            debugPrint('Previous AQ: $currentAQ');
+            debugPrint('Login reward: +2');
+            debugPrint('New AQ: $newAQ');
+            debugPrint('Date: $today');
+            debugPrint('==============================');
+          } else if (userData['AQ'] == null) {
+            // Safety: ensure the AQ field exists.
+            transaction.update(userRef, {
+              'AQ': currentAQ,
+            });
+          }
+
+          return role;
+        },
+      );
     });
   }
+
+  // =====================================================
+  // BUILD AUTHENTICATION GATE
+  // =====================================================
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +159,8 @@ class _AuthGateState extends State<AuthGate> {
 
       builder: (context, authSnapshot) {
         // Waiting for Firebase authentication.
-        if (authSnapshot.connectionState == ConnectionState.waiting) {
+        if (authSnapshot.connectionState ==
+            ConnectionState.waiting) {
           return const LoadingScreen();
         }
 
@@ -103,7 +171,8 @@ class _AuthGateState extends State<AuthGate> {
           return const LoginScreen();
         }
 
-        // Authenticated user: retrieve their Firestore role.
+        // Authenticated user:
+        // Update AQ and retrieve their Firestore role.
         return FutureBuilder<String?>(
           future: getUserRole(user.uid),
 
@@ -114,6 +183,10 @@ class _AuthGateState extends State<AuthGate> {
             }
 
             if (roleSnapshot.hasError) {
+              debugPrint(
+                'AUTH GATE ERROR: ${roleSnapshot.error}',
+              );
+
               return ErrorScreen(
                 onRetry: () {
                   setState(() {

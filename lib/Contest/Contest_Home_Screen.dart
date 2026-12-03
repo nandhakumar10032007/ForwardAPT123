@@ -23,6 +23,7 @@ class _ContestHomeScreenState extends State<ContestHomeScreen> {
   Timer? _timer;
   DateTime _now = DateTime.now();
   bool _isRegistering = false;
+  bool _isEnteringContest = false;
 
   User? get _user => FirebaseAuth.instance.currentUser;
 
@@ -196,43 +197,54 @@ class _ContestHomeScreenState extends State<ContestHomeScreen> {
   }
 
 
-Future<void> _register(String contestId) async {
-    final user = FirebaseAuth.instance.currentUser;
+Future<bool> _register(
+  String contestId, {
+  bool showAlreadyRegisteredMessage = true,
+}) async {
+  final user = FirebaseAuth.instance.currentUser;
 
-    if (user == null) {
-      _message('Please sign in to register.', error: true);
-      return;
+  if (user == null) {
+    _message('Please sign in to register.', error: true);
+    return false;
+  }
+
+  if (_isRegistering) return false;
+  setState(() => _isRegistering = true);
+
+  try {
+    final contestRef =
+        _firestore.collection('Contest_Questions').doc(contestId);
+    final registrationRef =
+        contestRef.collection('Registered').doc(user.uid);
+    final profileRef = _firestore.collection('users').doc(user.uid);
+    final resultCollection = registrationRef.collection('Result');
+    final summaryRef = resultCollection.doc('Summary');
+    final studentSummaryRef =
+        profileRef.collection('Contest_Result').doc(contestId);
+
+    // Read the actual uploaded question document IDs for this contest.
+    // This supports IDs such as E06-E10, M06-M10 and H04-H06.
+    final questionsSnapshot =
+        await contestRef.collection('Questions').get();
+
+    if (questionsSnapshot.docs.isEmpty) {
+      throw StateError('No questions found for this contest.');
     }
 
-    if (_isRegistering) return;
-    setState(() => _isRegistering = true);
+    final questionIds = questionsSnapshot.docs.map((doc) => doc.id).toList()
+      ..sort();
 
-    try {
-      final contestRef =
-          _firestore.collection('Contest_Questions').doc(contestId);
-      final registrationRef =
-          contestRef.collection('Registered').doc(user.uid);
-      final profileRef = _firestore.collection('users').doc(user.uid);
-      final resultCollection = registrationRef.collection('Result');
+    final questionRefs = <String, DocumentReference<Map<String, dynamic>>>{
+      for (final questionId in questionIds)
+        questionId: resultCollection.doc(questionId),
+    };
 
-      const questionIds = <String>[
-        'E01', 'E02', 'E03', 'E04', 'E05',
-        'M01', 'M02', 'M03', 'M04', 'M05',
-        'H01', 'H02', 'H03',
-      ];
-
-      final questionRefs = <String, DocumentReference<Map<String, dynamic>>>{
-        for (final questionId in questionIds)
-          questionId: resultCollection.doc(questionId),
-      };
-      final summaryRef = resultCollection.doc('Summary');
-      final studentSummaryRef =
-          profileRef.collection('Contest_Result').doc(contestId);
-
-      await _firestore.runTransaction((transaction) async {
-        // Firestore transactions require all reads before any writes.
+    final wasRegistered = await _firestore.runTransaction<bool>(
+      (transaction) async {
+        // Complete every transaction read before performing any writes.
         final contestSnapshot = await transaction.get(contestRef);
-        final registrationSnapshot = await transaction.get(registrationRef);
+        final registrationSnapshot =
+            await transaction.get(registrationRef);
         final profileSnapshot = await transaction.get(profileRef);
         final summarySnapshot = await transaction.get(summaryRef);
         final studentSummarySnapshot =
@@ -240,8 +252,10 @@ Future<void> _register(String contestId) async {
 
         final progressSnapshots =
             <String, DocumentSnapshot<Map<String, dynamic>>>{};
+
         for (final entry in questionRefs.entries) {
-          progressSnapshots[entry.key] = await transaction.get(entry.value);
+          progressSnapshots[entry.key] =
+              await transaction.get(entry.value);
         }
 
         if (!contestSnapshot.exists) {
@@ -254,7 +268,9 @@ Future<void> _register(String contestId) async {
           throw StateError('Registration for this contest has closed.');
         }
 
-        final profileData = profileSnapshot.data() ?? {};
+        final alreadyRegistered = registrationSnapshot.exists;
+        final profileData = profileSnapshot.data() ?? <String, dynamic>{};
+
         final userName =
             profileData['username'] ??
             profileData['Username'] ??
@@ -266,32 +282,41 @@ Future<void> _register(String contestId) async {
             user.email?.split('@').first ??
             'Student';
 
-        // Keep an existing registration and its original registration time.
-        if (!registrationSnapshot.exists) {
+        // Create the registration only for a new registrant.
+        if (!alreadyRegistered) {
           transaction.set(registrationRef, {
             'User_ID': user.uid,
             'User_Name': userName.toString(),
             'Registered_At': FieldValue.serverTimestamp(),
           });
-        } else {
-          final existingData = registrationSnapshot.data() ?? {};
-          final existingName =
-              existingData['User_Name']?.toString().trim() ?? '';
-          if (existingName.isEmpty) {
-            transaction.update(registrationRef, {
-              'User_Name': userName.toString(),
-            });
-          }
+
+          // Award +5 AQ only once, on the first successful registration.
+          final currentAQ = (profileData['AQ'] as num?)?.toInt() ?? 0;
+          transaction.set(
+            profileRef,
+            {'AQ': currentAQ + 5},
+            SetOptions(merge: true),
+          );
         }
 
-        // Create only missing progress documents; never reset existing progress.
+        // Create missing result documents for every actual contest question.
+        // Existing progress is preserved and never reset.
         for (final questionId in questionIds) {
           if (!(progressSnapshots[questionId]?.exists ?? false)) {
             final difficulty = questionId.startsWith('E')
                 ? 'Easy'
                 : questionId.startsWith('M')
                     ? 'Medium'
-                    : 'Hard';
+                    : questionId.startsWith('H')
+                        ? 'Hard'
+                        : 'Unknown';
+
+            if (difficulty == 'Unknown') {
+              throw StateError(
+                'Unsupported contest question ID: $questionId',
+              );
+            }
+
             transaction.set(questionRefs[questionId]!, {
               'Question_ID': questionId,
               'Difficulty': difficulty,
@@ -301,8 +326,6 @@ Future<void> _register(String contestId) async {
           }
         }
 
-        // Aggregate contest score. Created once, so repeat registration
-        // cannot reset marks or penalties.
         if (!summarySnapshot.exists) {
           transaction.set(summaryRef, {
             'Bonus_Point': 0,
@@ -318,7 +341,6 @@ Future<void> _register(String contestId) async {
           });
         }
 
-        // Lightweight profile-level summary used by Previous Contests.
         if (!studentSummarySnapshot.exists) {
           transaction.set(studentSummaryRef, {
             'Contest_ID': contestId,
@@ -326,25 +348,57 @@ Future<void> _register(String contestId) async {
             'Final_Score': 0.0,
           });
         }
-      });
 
-      if (mounted) {
-        _message('Registration successful for Contest $contestId.');
-      }
-    } catch (e) {
-      if (mounted) {
-        _message('Registration failed: ${e.toString()}', error: true);
-      }
-    } finally {
-      if (mounted) setState(() => _isRegistering = false);
-    }
-  }
-
-  void _enterContest(String contestId) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => ContestDashboard(contestId: contestId)),
+        // Return true only when this was a brand-new registration.
+        // Existing registrations are still repaired with any missing result docs.
+        return !alreadyRegistered;
+      },
     );
+
+    if (mounted) {
+      if (!wasRegistered) {
+        _message('Registration successful for Contest $contestId.');
+      } else if (showAlreadyRegisteredMessage) {
+        _message(
+          'You are already registered. Contest result records have been checked.',
+        );
+      }
+    }
+    return true;
+  } catch (e) {
+    if (mounted) {
+      _message('Registration failed: ${e.toString()}', error: true);
+    }
+    return false;
+  } finally {
+    if (mounted) setState(() => _isRegistering = false);
+  }
+}
+
+Future<void> _enterContest(String contestId) async {
+    if (_isEnteringContest) return;
+
+    setState(() => _isEnteringContest = true);
+    try {
+      // Silently repair missing Result documents before opening the dashboard.
+      // Existing registrations do not receive AQ again.
+      final recordsReady = await _register(
+        contestId,
+        showAlreadyRegisteredMessage: false,
+      );
+      if (!recordsReady || !mounted) return;
+
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ContestDashboard(contestId: contestId),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isEnteringContest = false);
+      }
+    }
   }
 
   // Previous contests open in read-only practice mode.
@@ -621,7 +675,6 @@ Future<void> _register(String contestId) async {
       stream: _firestore.collection('Contest_Questions').doc(contestId)
           .collection('Registered').doc(user.uid).snapshots(),
       builder: (context, registrationSnapshot) {
-        final registered = registrationSnapshot.data?.exists ?? false;
         if (registrationSnapshot.hasError) {
           return _actionButton(
             title: 'Registration unavailable',
@@ -630,9 +683,21 @@ Future<void> _register(String contestId) async {
             onTap: () {},
           );
         }
+        if (registrationSnapshot.connectionState == ConnectionState.waiting &&
+            !registrationSnapshot.hasData) {
+          return _actionButton(
+            title: 'Checking registration...',
+            icon: Icons.hourglass_top_rounded,
+            enabled: false,
+            onTap: () {},
+          );
+        }
+
+        final registered = registrationSnapshot.data?.exists ?? false;
+
         if (_isRegistering) {
           return _actionButton(
-            title: 'Registering...',
+            title: _isEnteringContest ? 'Entering...' : 'Registering...',
             icon: Icons.hourglass_top_rounded,
             enabled: false,
             onTap: () {},
@@ -723,7 +788,7 @@ Future<void> _register(String contestId) async {
             const Text('Previous Contests', style: TextStyle(
               color: _text, fontSize: 19, fontWeight: FontWeight.w800,
             )),
-            if (previous.length > 3)
+            if (previous.length > 10)
               TextButton(
                 onPressed: () => _showAllPrevious(previous, results),
                 child: const Text('View All', style: TextStyle(
@@ -736,7 +801,7 @@ Future<void> _register(String contestId) async {
         if (previous.isEmpty)
           _emptyPrevious()
         else
-          ...previous.take(3).map((doc) =>
+          ...previous.take(10).map((doc) =>
               _previousCard(doc, results[doc.id])),
       ],
     );
