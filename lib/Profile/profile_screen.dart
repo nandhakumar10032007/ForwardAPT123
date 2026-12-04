@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'leader_board_screen.dart';
+import 'compare_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -382,8 +383,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
       onSelected: (value) {
         switch (value) {
           case 'compare':
-            _showComingSoon('Compare');
-            break;
+            Navigator.push(
+            context,
+            MaterialPageRoute(
+            builder: (context) => const CompareScreen(),
+           ),
+           );
+          break;
 
           case 'leaderboard':
             Navigator.push(

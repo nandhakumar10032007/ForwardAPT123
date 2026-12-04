@@ -5,8 +5,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import 'firebase_options.dart';
-
-// Authentication
 import 'auth/login_screen.dart';
 import 'auth/register_screen.dart';
 
@@ -15,6 +13,9 @@ import 'home/dashboard.dart';
 
 // Admin Dashboard
 import 'admin/admin_dashboard.dart';
+
+// Compare
+import 'profile/compare_result_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,6 +51,25 @@ class ForwardAPT extends StatelessWidget {
         '/register': (context) => const RegisterScreen(),
         '/home': (context) => const Dashboard(),
         '/admin-dashboard': (context) => const AdminDashboard(),
+      },
+
+      // COMPARE RESULTS ROUTE
+      onGenerateRoute: (settings) {
+        if (settings.name == '/compare-results') {
+          final args =
+              settings.arguments as Map<String, dynamic>;
+
+          return MaterialPageRoute(
+            builder: (context) => CompareResultScreen(
+              user1Id: args['user1Id'],
+              user1Name: args['user1Name'],
+              user2Id: args['user2Id'],
+              user2Name: args['user2Name'],
+            ),
+          );
+        }
+
+        return null;
       },
     );
   }
