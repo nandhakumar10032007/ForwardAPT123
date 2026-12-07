@@ -4,8 +4,9 @@ import 'package:flutter/material.dart';
 
 import 'daily_question_calendar_screen.dart';
 import '../services/daily_question_submission_service.dart';
+import '../services/daily_question_cache_service.dart';
 
-/// Daily Question UI only. Answer submission will be connected later.
+/// Daily Question screen with persistent monthly question caching.
 class DailyQuestionSolvingScreen extends StatefulWidget {
   final DateTime? selectedDate;
 
@@ -37,37 +38,51 @@ class _DailyQuestionSolvingScreenState
       '${date.month.toString().padLeft(2, '0')}-'
       '${date.day.toString().padLeft(2, '0')}';
 
-  DocumentReference<Map<String, dynamic>> get _questionRef {
-    final year = _selectedDate.year.toString();
-    final month = _selectedDate.month.toString().padLeft(2, '0');
-    return FirebaseFirestore.instance
-        .collection('dailyQuestions')
-        .doc(year)
-        .collection('months')
-        .doc(month)
-        .collection('questions')
-        .doc(_dateId(_selectedDate));
+  final _cache = DailyQuestionCacheService.instance;
+  late Future<Map<String, dynamic>?> _questionFuture;
+  late Future<bool> _solvedFuture;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _streakStream;
+
+  Future<bool> _loadSolved(DateTime date, String? uid) async {
+    if (uid == null) return false;
+    return _cache.getSolvedStatus(uid: uid, date: date);
   }
 
-  DocumentReference<Map<String, dynamic>>? get _solvedRef {
-    final user = _user;
-    if (user == null) return null;
-    return FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid)
-        .collection('DailyQuestionSolved')
-        .doc(_dateId(_selectedDate));
+  void _loadDate(DateTime date) {
+    _selectedDate = DateTime(date.year, date.month, date.day);
+    final uid = _user?.uid;
+    _questionFuture = _cache.getQuestion(_selectedDate);
+    // Start the solved lookup only when a question exists.
+    final selected = _selectedDate;
+    _solvedFuture = _questionFuture.then(
+      (data) => data == null ? Future.value(false) : _loadSolved(selected, uid),
+      onError: (Object error, StackTrace stack) => false,
+    ).catchError((Object error) {
+      debugPrint('Daily solved status load failed: $error');
+      return false;
+    });
   }
 
   @override
   void initState() {
     super.initState();
-    final date = widget.selectedDate ?? DateTime.now();
-    _selectedDate = DateTime(date.year, date.month, date.day);
-
-    // Sync only the Daily Questions streak when this page opens.
-    // This does not touch the Common Questions streak fields.
+    final date = widget.selectedDate ?? DailyQuestionCacheService.today;
+    _loadDate(DailyQuestionCacheService.isAllowedDate(date)
+        ? date : DailyQuestionCacheService.today);
+    final uid = _user?.uid;
+    if (uid != null) {
+      _streakStream = FirebaseFirestore.instance.collection('users').doc(uid).snapshots();
+    }
     _syncDailyQuestionsStreak();
+  }
+
+  Future<void> _rememberSolved(String? uid, DateTime date) async {
+    if (uid == null) return;
+    try {
+      await _cache.markSolved(uid: uid, date: date);
+    } catch (e) {
+      debugPrint('Daily solved cache update failed: $e');
+    }
   }
 
   Future<void> _syncDailyQuestionsStreak() async {
@@ -86,6 +101,7 @@ class _DailyQuestionSolvingScreenState
   }
 
   Future<void> _openCalendar() async {
+    if (_isSubmitting) return;
     final date = await Navigator.push<DateTime>(
       context,
       MaterialPageRoute(
@@ -93,8 +109,10 @@ class _DailyQuestionSolvingScreenState
       ),
     );
     if (!mounted || date == null) return;
+    if (!DailyQuestionCacheService.isAllowedDate(date)) return;
     setState(() {
-      _selectedDate = DateTime(date.year, date.month, date.day);
+      _loadDate(date);
+      _isAnswerInvalid = false;
       _answerController.clear();
     });
   }
@@ -121,6 +139,16 @@ class _DailyQuestionSolvingScreenState
 
   Future<void> _submitAnswer() async {
     if (_isSubmitting) return;
+    if (!DailyQuestionCacheService.isAllowedDate(_selectedDate)) {
+      setState(() {
+        _loadDate(DailyQuestionCacheService.today);
+        _answerController.clear();
+        _isAnswerInvalid = false;
+      });
+      return;
+    }
+    final submittedDate = _selectedDate;
+    final submittedUid = _user?.uid;
 
     final answer = _answerController.text.trim();
 
@@ -134,10 +162,18 @@ class _DailyQuestionSolvingScreenState
 
     try {
       final result = await _submissionService.submitAnswer(
-        questionDate: _selectedDate,
+        questionDate: submittedDate,
         submittedAnswer: answer,
       );
 
+      if (result.status == DailyAnswerStatus.correct ||
+          result.status == DailyAnswerStatus.alreadySolved) {
+        await _rememberSolved(submittedUid, submittedDate);
+        if (mounted && _user?.uid == submittedUid &&
+            _dateId(_selectedDate) == _dateId(submittedDate)) {
+          setState(() => _solvedFuture = Future.value(true));
+        }
+      }
       if (!mounted) return;
 
       switch (result.status) {
@@ -413,7 +449,7 @@ class _DailyQuestionSolvingScreenState
         surfaceTintColor: Colors.white,
         elevation: 0,
         automaticallyImplyLeading: false,
-        leading: _dateId(_selectedDate) == _dateId(DateTime.now())
+        leading: _dateId(_selectedDate) == _dateId(DailyQuestionCacheService.today)
             ? null
             : IconButton(
                 icon: const Icon(Icons.arrow_back_rounded, color: _text),
@@ -445,9 +481,7 @@ class _DailyQuestionSolvingScreenState
 ),
         actions: [
           StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-            stream: _user == null
-                ? null
-                : FirebaseFirestore.instance.collection('users').doc(_user!.uid).snapshots(),
+            stream: _streakStream,
             builder: (context, snapshot) {
               final streak = (snapshot.data?.data()?['currentStreak'] as num?)?.toInt() ?? 0;
               return Padding(
@@ -485,8 +519,13 @@ class _DailyQuestionSolvingScreenState
         ),
       ),
       body: SafeArea(
-        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: _questionRef.snapshots(),
+        child: !DailyQuestionCacheService.isAllowedDate(_selectedDate)
+            ? _message('Question Unavailable',
+                'Choose a date in the current month.', Icons.event_busy_rounded,
+                showCalendar: true)
+            : FutureBuilder<Map<String, dynamic>?>(
+          key: ValueKey(_dateId(_selectedDate)),
+          future: _questionFuture,
           builder: (context, questionSnapshot) {
             if (questionSnapshot.hasError) {
               return _message('Could Not Load Question',
@@ -496,8 +535,8 @@ class _DailyQuestionSolvingScreenState
                 !questionSnapshot.hasData) {
               return const Center(child: CircularProgressIndicator(color: _primary));
             }
-            final document = questionSnapshot.data;
-            if (document == null || !document.exists) {
+            final data = questionSnapshot.data;
+            if (data == null) {
               return _message(
                 'No Daily Question',
                 'There is no question uploaded for ${_dateId(_selectedDate)}. '
@@ -507,7 +546,6 @@ class _DailyQuestionSolvingScreenState
               );
             }
 
-            final data = document.data() ?? {};
             final questionNo = (data['questionNo'] ?? '?').toString();
             final title = (data['title'] ?? 'Question').toString();
             final question = (data['question'] ?? '').toString();
@@ -515,10 +553,10 @@ class _DailyQuestionSolvingScreenState
             final difficulty = (data['difficulty'] ?? '').toString();
             final answerType = (data['answerType'] ?? '').toString();
 
-            return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-              stream: _solvedRef?.snapshots(),
+            return FutureBuilder<bool>(
+              future: _solvedFuture,
               builder: (context, solvedSnapshot) {
-                final solved = solvedSnapshot.hasData && solvedSnapshot.data!.exists;
+                final solved = solvedSnapshot.data ?? false;
                 final statusColor = solved ? const Color(0xFF15803D) : const Color(0xFFDC2626);
                 return SingleChildScrollView(
                   physics: const BouncingScrollPhysics(),
@@ -595,7 +633,7 @@ class _DailyQuestionSolvingScreenState
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: const Color(0xFFE5E6EB)),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(.025), blurRadius: 12, offset: const Offset(0, 4))],
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .025), blurRadius: 12, offset: const Offset(0, 4))],
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -608,7 +646,7 @@ class _DailyQuestionSolvingScreenState
           if (difficulty.isNotEmpty)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(color: color.withOpacity(.10), borderRadius: BorderRadius.circular(20)),
+              decoration: BoxDecoration(color: color.withValues(alpha: .10), borderRadius: BorderRadius.circular(20)),
               child: Text(difficulty, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w800)),
             ),
         ]),

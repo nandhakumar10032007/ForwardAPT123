@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 
@@ -303,6 +302,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           'streak': 0,
           'lastSubmissionAt': null,
           'problemSolvedCount': 0,
+          'easySolvedCount': 0,
+          'mediumSolvedCount': 0,
+          'hardSolvedCount': 0,
           'AQ': 0,
           'role': 'user',
         });

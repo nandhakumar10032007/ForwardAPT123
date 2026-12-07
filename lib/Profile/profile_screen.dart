@@ -1,9 +1,9 @@
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'leader_board_screen.dart';
 import 'compare_screen.dart';
+import '../services/profile_cache_service.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -26,6 +26,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // PROFILE VARIABLES
   // ============================================================
 
+  bool _showAllTopics = false;
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -59,244 +60,129 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // LOAD PROFILE DATA FROM FIREBASE
   // ============================================================
 
+  static int _asInt(dynamic value) =>
+      value is num ? value.toInt() : int.tryParse('$value') ?? 0;
+
+  Future<Map<String, dynamic>> _fetchAvailableStatistics(
+    FirebaseFirestore firestore,
+  ) async {
+    final topics = await firestore.collection('Common_questions').get(
+      const GetOptions(source: Source.server),
+    );
+    int total = 0, easy = 0, medium = 0, hard = 0;
+    final topicTotals = <String, int>{};
+    // Preserve the original difficulty normalization and missing-value default.
+    // One daily scan avoids relying on exact-case Firestore equality filters.
+    for (final topic in topics.docs) {
+      final questions = await topic.reference.collection('questions').get(
+        const GetOptions(source: Source.server),
+      );
+      topicTotals[topic.id] = questions.docs.length;
+      total += questions.docs.length;
+      for (final question in questions.docs) {
+        final difficulty = (question.data()['difficulty'] ?? 'Easy')
+            .toString().trim().toLowerCase();
+        switch (difficulty) {
+          case 'easy': easy++; break;
+          case 'medium': medium++; break;
+          case 'hard': hard++; break;
+        }
+      }
+    }
+    return {
+      'total': total, 'easy': easy, 'medium': medium, 'hard': hard,
+      'topics': topicTotals,
+    };
+  }
+
   Future<void> _loadProfileData() async {
     final user = FirebaseAuth.instance.currentUser;
-
     if (user == null) {
       if (!mounted) return;
-
       setState(() {
         _isLoading = false;
         _errorMessage = 'Please login to view your profile.';
       });
-
       return;
     }
-
-    if (mounted) {
-      setState(() {
-        _isLoading = true;
-        _errorMessage = null;
-      });
-    }
-
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
     try {
       final firestore = FirebaseFirestore.instance;
-
       final userRef = firestore.collection('users').doc(user.uid);
-
-      // --------------------------------------------------------
-      // USER DETAILS
-      // --------------------------------------------------------
-
+      final cache = ProfileCacheService.instance;
       final userSnapshot = await userRef.get();
-
-      final userData = userSnapshot.data() ?? {};
-
-      final name = userData['userName']?.toString().trim();
-
-      final userName =
-          name != null && name.isNotEmpty ? name : 'Username';
-
-      final email = user.email ?? '';
-
-      // Read the existing AQ value directly from the user's Firestore document.
-      final dynamic aqValue = userData['AQ'];
-      final int aq = aqValue is num
-          ? aqValue.toInt()
-          : int.tryParse(aqValue?.toString() ?? '') ?? 0;
-
-      // Read this user's rank from the existing AQ_Rank collection.
-      final rankSnapshot =
-          await firestore.collection('AQ_Rank').doc(user.uid).get();
-      final dynamic rankValue = rankSnapshot.data()?['Rank'];
-      final int? rank = rankValue is num
-          ? rankValue.toInt()
-          : int.tryParse(rankValue?.toString() ?? '');
-
-      // --------------------------------------------------------
-      // GET ALL TOPICS
-      // --------------------------------------------------------
-
-      final topicSnapshot =
-          await firestore.collection('Common_questions').get();
-
-      int totalQuestions = 0;
-      int totalSolved = 0;
-
-      int easyTotal = 0;
-      int mediumTotal = 0;
-      int hardTotal = 0;
-
-      int easySolved = 0;
-      int mediumSolved = 0;
-      int hardSolved = 0;
-
-      final topicResults = <Map<String, dynamic>>[];
-
-      // --------------------------------------------------------
-      // FETCH EACH TOPIC'S QUESTIONS AND SOLVED QUESTIONS
-      // --------------------------------------------------------
-
-      for (final topicDoc in topicSnapshot.docs) {
-        final topicName = topicDoc.id;
-
-        final results = await Future.wait<
-            QuerySnapshot<Map<String, dynamic>>>(
-          [
-            topicDoc.reference.collection('questions').get(),
-
-            userRef
-                .collection('solved')
-                .doc(topicName)
-                .collection('questions')
-                .get(),
-          ],
-        );
-
-        final questionSnapshot = results[0];
-        final solvedSnapshot = results[1];
-
-        final solvedIds =
-            solvedSnapshot.docs.map((doc) => doc.id).toSet();
-
-        int topicTotal = 0;
-        int topicSolved = 0;
-
-        // ------------------------------------------------------
-        // COUNT QUESTIONS
-        // ------------------------------------------------------
-
-        for (final questionDoc in questionSnapshot.docs) {
-          final questionData = questionDoc.data();
-
-          final difficulty =
-              (questionData['difficulty'] ?? 'Easy')
-                  .toString()
-                  .toLowerCase()
-                  .trim();
-
-          final isSolved = solvedIds.contains(questionDoc.id);
-
-          topicTotal++;
-
-          if (isSolved) {
-            topicSolved++;
-          }
-
-          // Difficulty-wise calculation
-          switch (difficulty) {
-            case 'easy':
-              easyTotal++;
-
-              if (isSolved) {
-                easySolved++;
-              }
-              break;
-
-            case 'medium':
-              mediumTotal++;
-
-              if (isSolved) {
-                mediumSolved++;
-              }
-              break;
-
-            case 'hard':
-              hardTotal++;
-
-              if (isSolved) {
-                hardSolved++;
-              }
-              break;
-          }
-        }
-
-        totalQuestions += topicTotal;
-        totalSolved += topicSolved;
-
-        if (topicTotal > 0) {
-          topicResults.add({
-            'name': topicName,
-            'solved': topicSolved,
-            'total': topicTotal,
-          });
-        }
+      if (!userSnapshot.exists) {
+        throw StateError('User document not found.');
       }
-
-      // --------------------------------------------------------
-      // SORT TOPICS BY SOLVED COUNT (DESCENDING)
-      // --------------------------------------------------------
-
-      topicResults.sort((a, b) {
-        final solvedA = a['solved'] as int;
-        final solvedB = b['solved'] as int;
-
-        // Highest solved count comes first.
-        final solvedComparison = solvedB.compareTo(solvedA);
-
-        if (solvedComparison != 0) {
-          return solvedComparison;
-        }
-
-        // Alphabetical order when solved counts are equal.
-        return a['name'].toString().compareTo(
-              b['name'].toString(),
-            );
+      final userData = userSnapshot.data()!;
+      final rankData = await cache.getRank(uid: user.uid, fetch: () async {
+        final snapshot = await firestore.collection('AQ_Rank').doc(user.uid)
+            .get(const GetOptions(source: Source.server));
+        return {'rank': _asInt(snapshot.data()?['Rank'])};
       });
-
-      if (!mounted) return;
-
+      final available = await cache.getAvailableStatistics(
+        fetch: () => _fetchAvailableStatistics(firestore),
+      );
+      final topicTotals = Map<String, dynamic>.from(available['topics'] as Map);
+      final solvedByTopic = await cache.getTopicProgress(
+        uid: user.uid,
+        fetch: () async {
+          final counts = <String, dynamic>{};
+          for (final topic in topicTotals.keys) {
+            final snapshot = await userRef.collection('solved').doc(topic)
+                .collection('questions').count().get();
+            counts[topic] = snapshot.count ?? 0;
+          }
+          return counts;
+        },
+      );
+      final topicResults = <Map<String, dynamic>>[
+        for (final entry in topicTotals.entries)
+          if (_asInt(entry.value) > 0)
+            {
+              'name': entry.key,
+              'solved': _asInt(solvedByTopic[entry.key]),
+              'total': _asInt(entry.value),
+            },
+      ];
+      topicResults.sort((a, b) {
+        final comparison = (b['solved'] as int).compareTo(a['solved'] as int);
+        return comparison != 0 ? comparison :
+            a['name'].toString().compareTo(b['name'].toString());
+      });
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      final name = userData['userName']?.toString().trim();
       setState(() {
-        _userName = userName;
-        _email = email;
-        _aq = aq;
-        _rank = rank;
-
-        _totalQuestions = totalQuestions;
-        _solvedCount = totalSolved;
-
-        _easyTotal = easyTotal;
-        _easySolved = easySolved;
-
-        _mediumTotal = mediumTotal;
-        _mediumSolved = mediumSolved;
-
-        _hardTotal = hardTotal;
-        _hardSolved = hardSolved;
-
+        _userName = name != null && name.isNotEmpty ? name : 'Username';
+        _email = user.email ?? '';
+        _aq = _asInt(userData['AQ']);
+        _rank = _asInt(rankData['rank']);
+        _solvedCount = _asInt(userData['problemSolvedCount']);
+        _easySolved = _asInt(userData['easySolvedCount']);
+        _mediumSolved = _asInt(userData['mediumSolvedCount']);
+        _hardSolved = _asInt(userData['hardSolvedCount']);
+        _totalQuestions = _asInt(available['total']);
+        _easyTotal = _asInt(available['easy']);
+        _mediumTotal = _asInt(available['medium']);
+        _hardTotal = _asInt(available['hard']);
         _topicProgress
           ..clear()
           ..addAll(topicResults);
-
         _isLoading = false;
       });
     } catch (error, stackTrace) {
       debugPrint('Profile loading error: $error');
       debugPrintStack(stackTrace: stackTrace);
-
       if (!mounted) return;
-
       setState(() {
         _isLoading = false;
-        _errorMessage =
-            'Unable to load profile. Please try again.';
+        _errorMessage = 'Unable to load profile. Please try again.';
       });
     }
-  }
-
-  // ============================================================
-  // COMING SOON
-  // ============================================================
-
-  void _showComingSoon(String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$feature is coming soon! 🚀'),
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: primary,
-      ),
-    );
   }
 
   // ============================================================
@@ -382,15 +268,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
       onSelected: (value) {
         switch (value) {
-          case 'compare':
-            Navigator.push(
-            context,
-            MaterialPageRoute(
-            builder: (context) => const CompareScreen(),
-           ),
-           );
-          break;
-
           case 'leaderboard':
             Navigator.push(
             context,
@@ -405,19 +282,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
       },
       itemBuilder: (context) => [
-        const PopupMenuItem(
-          value: 'compare',
-          child: Row(
-            children: [
-              Icon(
-                Icons.people_outline_rounded,
-                color: primary,
-              ),
-              SizedBox(width: 12),
-              Text('Compare'),
-            ],
-          ),
-        ),
         const PopupMenuItem(
           value: 'leaderboard',
           child: Row(
@@ -522,6 +386,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ),
 
+          IconButton(
+            tooltip: 'Compare',
+            icon: const Icon(Icons.people_outline_rounded, color: primary),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(
+              builder: (context) => const CompareScreen(),
+            )),
+          ),
           _buildMenu(),
         ],
       ),
@@ -533,537 +404,270 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ============================================================
 
   Widget _buildProfileContent() {
-    return RefreshIndicator(
-      color: primary,
-      onRefresh: _loadProfileData,
-      child: SingleChildScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildUserCard(),
-
-            const SizedBox(height: 18),
-
-            _buildRankCard(),
-
-            const SizedBox(height: 18),
-
-            _buildSolvedCard(),
-
-            const SizedBox(height: 22),
-
-            _buildSectionTitle('Difficulty-wise Progress'),
-
-            const SizedBox(height: 12),
-
-            _buildDifficultyCard(
-              title: 'Easy',
-              solved: _easySolved,
-              total: _easyTotal,
-              color: const Color(0xFF16A34A),
-              backgroundColor: const Color(0xFFDCFCE7),
+    return LayoutBuilder(
+      builder: (context, viewport) {
+        final desktop = viewport.maxWidth >= 900;
+        final maxWidth = desktop ? 1200.0 :
+            (viewport.maxWidth >= 600 ? 820.0 : 600.0);
+        return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              desktop ? 28 : 16, 16, desktop ? 28 : 16, 30,
             ),
-
-            const SizedBox(height: 10),
-
-            _buildDifficultyCard(
-              title: 'Medium',
-              solved: _mediumSolved,
-              total: _mediumTotal,
-              color: const Color(0xFFD97706),
-              backgroundColor: const Color(0xFFFFF4C7),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (desktop)
+                      _buildDesktopOverview()
+                    else ...[
+                      _buildUserCard(),
+                      const SizedBox(height: 14),
+                      _buildRankCard(),
+                      const SizedBox(height: 14),
+                      _buildSolvedCard(),
+                    ],
+                const SizedBox(height: 16),
+                const Text('Difficulty-wise progress', style: TextStyle(
+                  fontSize: 16, fontWeight: FontWeight.w800, color: textDark)),
+                const SizedBox(height: 10),
+                LayoutBuilder(builder: (context, constraints) {
+                  final cards = [
+                    _buildDifficultyCard('Easy', _easySolved, _easyTotal,
+                      const Color(0xFF15803D), const Color(0xFFDCFCE7)),
+                    _buildDifficultyCard('Medium', _mediumSolved, _mediumTotal,
+                      const Color(0xFFB45309), const Color(0xFFFEF3C7)),
+                    _buildDifficultyCard('Hard', _hardSolved, _hardTotal,
+                      const Color(0xFFDC2626), const Color(0xFFFEE2E2)),
+                  ];
+                  if (constraints.maxWidth < 270 || MediaQuery.textScalerOf(context).scale(14) > 20) {
+                    return Column(children: [for (final card in cards)
+                      Padding(padding: const EdgeInsets.only(bottom: 8), child: card)]);
+                  }
+                  return Row(children: [
+                    for (int i = 0; i < cards.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      Expanded(child: cards[i]),
+                    ],
+                  ]);
+                }),
+                const SizedBox(height: 14),
+                _buildTopicDropdown(),
+                  ],
+                ),
+              ),
             ),
-
-            const SizedBox(height: 10),
-
-            _buildDifficultyCard(
-              title: 'Hard',
-              solved: _hardSolved,
-              total: _hardTotal,
-              color: const Color(0xFFDC2626),
-              backgroundColor: const Color(0xFFFEE2E2),
-            ),
-
-            const SizedBox(height: 24),
-
-            _buildTopicDropdown(),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 
-  // ============================================================
-  // USER CARD
-  // ============================================================
-
-  Widget _buildUserCard() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFE7E8EE),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  // Desktop-only presentation; reuses the existing profile widgets.
+  Widget _buildDesktopOverview() {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            _userName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: textDark,
-              fontSize: 19,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          if (_email.isNotEmpty) ...[
-            const SizedBox(height: 5),
-            Text(
-              _email,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: textGrey,
-                fontSize: 12,
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.all(18),
+              decoration: _cardDecoration(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildUserCard(),
+                  const SizedBox(height: 16),
+                  _buildRankCard(),
+                ],
               ),
             ),
-          ],
+          ),
+          const SizedBox(width: 16),
+          Expanded(child: _buildSolvedCard(desktop: true)),
         ],
       ),
     );
   }
 
-  // ============================================================
-  // RANK CARD
-  // ============================================================
+  double _progress(int solved, int total) =>
+      total <= 0 ? 0.0 : (solved / total).clamp(0.0, 1.0).toDouble();
+
+  BoxDecoration _cardDecoration() => BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(18),
+    border: Border.all(color: const Color(0xFFEEEEF5)),
+  );
+
+  Widget _buildUserCard() {
+    final name = _userName.trim();
+    return Column(
+      children: [
+        Container(
+          width: 82, height: 82,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: const Color(0xFFE5E7FF),
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 4),
+            boxShadow: const [BoxShadow(color: Color(0x164F46E5), blurRadius: 12, offset: Offset(0, 4))],
+          ),
+          child: Text(name.isEmpty ? '?' : String.fromCharCode(name.runes.first).toUpperCase(),
+            style: const TextStyle(color: primary, fontSize: 32, fontWeight: FontWeight.w800)),
+        ),
+        const SizedBox(height: 9),
+        Text(_userName, textAlign: TextAlign.center, style: const TextStyle(
+          fontSize: 21, color: textDark, fontWeight: FontWeight.w800)),
+        if (_email.isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Text(_email, textAlign: TextAlign.center, style: const TextStyle(color: textGrey, fontSize: 12)),
+        ],
+      ],
+    );
+  }
 
   Widget _buildRankCard() {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [
-            Color(0xFF4F46E5),
-            Color(0xFF7770F2),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: primary.withOpacity(0.16),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
+        color: primary, borderRadius: BorderRadius.circular(16),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Aptitude Quotient',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.2,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Text(
-                _rank == null || _rank! <= 0 ? '—' : '#$_rank',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 27,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              const SizedBox(width: 20),
-              const Expanded(
-                child: Text(
-                  'AQ Points',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              Text(
-                '$_aq',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 27,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+      child: Row(children: [
+        Expanded(child: _buildRankValue('AQ Points', '$_aq', CrossAxisAlignment.start)),
+        const SizedBox(width: 12),
+        Expanded(child: _buildRankValue('Rank', _rank == null || _rank! <= 0 ? '—' : '#$_rank', CrossAxisAlignment.end)),
+      ]),
     );
   }
 
-  // ============================================================
-  // TOTAL SOLVED CARD
-  // ============================================================
+  Widget _buildRankValue(String label, String value, CrossAxisAlignment alignment) {
+    return Column(crossAxisAlignment: alignment, children: [
+      Text(label, style: const TextStyle(color: Color(0xFFE4E3FF), fontSize: 12, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 2),
+      FittedBox(fit: BoxFit.scaleDown, child: Text(value, style: const TextStyle(
+        color: Colors.white, fontSize: 28, fontWeight: FontWeight.w900))),
+    ]);
+  }
 
-  Widget _buildSolvedCard() {
+  Widget _buildSolvedCard({bool desktop = false}) {
+    return Container(
+      padding: const EdgeInsets.all(16), decoration: _cardDecoration(),
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        const Text('Questions solved', style: TextStyle(color: textGrey, fontSize: 13, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 12),
+        SizedBox(width: desktop ? 148 : 112, height: desktop ? 148 : 112, child: Stack(alignment: Alignment.center, children: [
+          SizedBox.expand(child: CircularProgressIndicator(
+            value: _progress(_solvedCount, _totalQuestions), strokeWidth: 10,
+            backgroundColor: const Color(0xFFE5E7FF), color: primary,
+            strokeCap: StrokeCap.round,
+          )),
+          Padding(padding: const EdgeInsets.all(16), child: FittedBox(
+            fit: BoxFit.scaleDown, child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text('$_solvedCount', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900, color: textDark)),
+              Text('of $_totalQuestions', style: const TextStyle(fontSize: 12, color: textGrey)),
+            ]),
+          )),
+        ])),
+      ]),
+    );
+  }
+
+  Widget _buildDifficultyCard(String title, int solved, int total, Color color, Color tint) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(19),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFE7E8EE),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEDEBFF),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(
-              Icons.task_alt_rounded,
-              color: primary,
-              size: 27,
-            ),
-          ),
-
-          const SizedBox(width: 14),
-
-          const Expanded(
-            child: Text(
-              'Questions Solved',
-              style: TextStyle(
-                color: textGrey,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                '$_solvedCount / $_totalQuestions',
-                style: const TextStyle(
-                  color: textDark,
-                  fontSize: 21,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              const Text(
-                'Completed',
-                style: TextStyle(
-                  color: textGrey,
-                  fontSize: 10,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(13)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(title, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 5),
+        FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft,
+          child: Text.rich(TextSpan(children: [
+            TextSpan(text: '$solved', style: TextStyle(color: color, fontSize: 23, fontWeight: FontWeight.w900)),
+            TextSpan(text: ' / $total', style: TextStyle(color: color, fontSize: 11)),
+          ]))),
+        const SizedBox(height: 9),
+        _buildProgressBar(_progress(solved, total), color, color.withValues(alpha: 0.13)),
+      ]),
     );
   }
 
-  // ============================================================
-  // SECTION TITLE
-  // ============================================================
-
-  Widget _buildSectionTitle(String title) {
-    return Text(
-      title,
-      style: const TextStyle(
-        color: textDark,
-        fontSize: 18,
-        fontWeight: FontWeight.w800,
-      ),
-    );
+  Widget _buildProgressBar(double value, Color color, Color track) {
+    return ClipRRect(borderRadius: BorderRadius.circular(10), child: LinearProgressIndicator(
+      value: value, minHeight: 5, color: color, backgroundColor: track,
+    ));
   }
-
-  // ============================================================
-  // DIFFICULTY CARD
-  // ============================================================
-
-  Widget _buildDifficultyCard({
-    required String title,
-    required int solved,
-    required int total,
-    required Color color,
-    required Color backgroundColor,
-  }) {
-    final progress = total == 0
-        ? 0.0
-        : (solved / total).clamp(0.0, 1.0);
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: const Color(0xFFE7E8EE),
-        ),
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: backgroundColor,
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    color: color,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-
-              const Spacer(),
-
-              Text(
-                '$solved / $total',
-                style: const TextStyle(
-                  color: textDark,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 13),
-
-          ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 8,
-              backgroundColor: backgroundColor,
-              valueColor: AlwaysStoppedAnimation<Color>(color),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ============================================================
-  // TOPIC-WISE PROGRESS DROPDOWN
-  // ============================================================
 
   Widget _buildTopicDropdown() {
     final topicCount = _topicProgress.length;
-
+    final visibleTopics = _showAllTopics ? _topicProgress : _topicProgress.take(6);
     return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(17),
-        border: Border.all(
-          color: const Color(0xFFE7E8EE),
-        ),
-      ),
+      decoration: _cardDecoration(),
       child: Theme(
-        data: Theme.of(context).copyWith(
-          dividerColor: Colors.transparent,
-        ),
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
         child: ExpansionTile(
           initiallyExpanded: false,
-          tilePadding: const EdgeInsets.symmetric(
-            horizontal: 17,
-            vertical: 5,
-          ),
-          childrenPadding: const EdgeInsets.fromLTRB(
-            15,
-            0,
-            15,
-            10,
-          ),
-          leading: Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEDEBFF),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Icon(
-              Icons.category_rounded,
-              color: primary,
-              size: 22,
-            ),
-          ),
-          title: const Text(
-            'Topic-wise Progress',
-            style: TextStyle(
-              color: textDark,
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          subtitle: Text(
-            '$topicCount topics • $_solvedCount questions solved',
-            style: const TextStyle(
-              color: textGrey,
-              fontSize: 11,
-            ),
-          ),
-          iconColor: primary,
-          collapsedIconColor: textGrey,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          leading: Container(width: 40, height: 40,
+            decoration: BoxDecoration(color: const Color(0xFFEDEBFF), borderRadius: BorderRadius.circular(12)),
+            child: const Icon(Icons.category_rounded, color: primary, size: 21)),
+          title: const Text('Topic-wise progress', style: TextStyle(color: textDark, fontSize: 15, fontWeight: FontWeight.w800)),
+          subtitle: Text('$topicCount topics • $_solvedCount questions solved', style: const TextStyle(color: textGrey, fontSize: 11)),
+          iconColor: primary, collapsedIconColor: textGrey,
           children: [
-            const Divider(
-              color: Color(0xFFE7E8EE),
-              height: 1,
-            ),
-
-            const SizedBox(height: 12),
-
+            const Divider(height: 1, color: Color(0xFFEEEEF5)),
+            const SizedBox(height: 8),
             if (_topicProgress.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(20),
-                child: Text(
-                  'No topic progress available yet.',
-                  style: TextStyle(
-                    color: textGrey,
-                    fontSize: 13,
+              const Padding(padding: EdgeInsets.all(16), child: Text('No topic progress available yet.', style: TextStyle(color: textGrey)))
+            else ...[
+              for (final entry in visibleTopics.toList().asMap().entries)
+                _buildTopicCard(topic: entry.value, index: entry.key),
+              if (topicCount > 6) ...[
+                const SizedBox(height: 6),
+                SizedBox(width: double.infinity, child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: primary, backgroundColor: const Color(0xFFEEF0FF),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                ),
-              )
-            else
-              ..._topicProgress.asMap().entries.map((entry) {
-                final index = entry.key;
-                final topic = entry.value;
-
-                return _buildTopicCard(
-                  topic: topic,
-                  index: index,
-                );
-              }),
+                  onPressed: () => setState(() => _showAllTopics = !_showAllTopics),
+                  child: Text(_showAllTopics ? 'Show fewer topics' : 'Show all $topicCount topics',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                )),
+              ],
+            ],
           ],
         ),
       ),
     );
   }
 
-  // ============================================================
-  // INDIVIDUAL TOPIC CARD
-  // ============================================================
-
-  Widget _buildTopicCard({
-    required Map<String, dynamic> topic,
-    required int index,
-  }) {
+  Widget _buildTopicCard({required Map<String, dynamic> topic, required int index}) {
     final name = topic['name'].toString();
     final solved = topic['solved'] as int;
     final total = topic['total'] as int;
-
-    final progress = total == 0
-        ? 0.0
-        : (solved / total).clamp(0.0, 1.0);
-
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFAFAFD),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(
-          color: const Color(0xFFE9E9F0),
-        ),
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 27,
-                height: 27,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEDEBFF),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '${index + 1}',
-                  style: const TextStyle(
-                    color: primary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-
-              const SizedBox(width: 10),
-
-              Expanded(
-                child: Text(
-                  name,
-                  style: const TextStyle(
-                    color: textDark,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-
-              Text(
-                '$solved / $total',
-                style: const TextStyle(
-                  color: primary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 11),
-
-          ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 7,
-              backgroundColor: const Color(0xFFEDEBFF),
-              valueColor:
-                  const AlwaysStoppedAnimation<Color>(primary),
-            ),
-          ),
-        ],
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(width: 28, height: 28, alignment: Alignment.center,
+          decoration: BoxDecoration(color: const Color(0xFFF0F1FF), borderRadius: BorderRadius.circular(8)),
+          child: Text('${index + 1}', style: const TextStyle(color: primary, fontSize: 12, fontWeight: FontWeight.w800))),
+        const SizedBox(width: 10),
+        Expanded(child: Column(children: [
+          Row(children: [
+            Expanded(child: Text(name, style: const TextStyle(color: textDark, fontSize: 13, fontWeight: FontWeight.w700))),
+            const SizedBox(width: 8),
+            Text.rich(TextSpan(children: [
+              TextSpan(text: '$solved', style: const TextStyle(color: primary, fontWeight: FontWeight.w800)),
+              TextSpan(text: ' / $total', style: const TextStyle(color: textGrey)),
+            ]), style: const TextStyle(fontSize: 12)),
+          ]),
+          const SizedBox(height: 7),
+          _buildProgressBar(_progress(solved, total), primary, const Color(0xFFE5E7FF)),
+        ])),
+      ]),
     );
   }
-
-  // ============================================================
-  // ERROR SCREEN
-  // ============================================================
 
   Widget _buildError() {
     return Center(

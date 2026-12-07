@@ -2,6 +2,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../services/daily_question_cache_service.dart';
 
 class DailyQuestionCalendarScreen extends StatefulWidget {
   final DateTime? initialDate;
@@ -52,6 +53,9 @@ class _DailyQuestionCalendarScreenState
   static final DateTime minimumMonth = DateTime(2026, 11);
 
   late DateTime currentMonth;
+  late Future<Set<String>> _availableDatesFuture;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _solvedStream;
+  final _cache = DailyQuestionCacheService.instance;
 
   static const List<String> months = [
     'January',
@@ -70,11 +74,7 @@ class _DailyQuestionCalendarScreenState
 
   User? get currentUser => FirebaseAuth.instance.currentUser;
 
-  DateTime get today {
-    return DateTime.now().toUtc().add(
-      const Duration(hours: 5, minutes: 30),
-    );
-  }
+  DateTime get today => DailyQuestionCacheService.today;
 
   // ============================================================
   // DATE HELPERS
@@ -111,113 +111,26 @@ class _DailyQuestionCalendarScreenState
         .isBefore(minimumMonth);
   }
 
-  DateTime _clampMonth(DateTime date) {
-    final month = DateTime(date.year, date.month);
-
-    final current = DateTime(today.year, today.month);
-
-    if (month.isBefore(minimumMonth)) {
-      return minimumMonth;
-    }
-
-    if (month.isAfter(current)) {
-      return current;
-    }
-
-    return month;
-  }
-
-  // ============================================================
-  // FIREBASE REFERENCES
-  // ============================================================
-
-  CollectionReference<Map<String, dynamic>> get _questionsRef {
-    final year = currentMonth.year.toString();
-
-    final month =
-        currentMonth.month.toString().padLeft(2, '0');
-
-    return FirebaseFirestore.instance
-        .collection('dailyQuestions')
-        .doc(year)
-        .collection('months')
-        .doc(month)
-        .collection('questions');
-  }
-
-  CollectionReference<Map<String, dynamic>>? get _solvedRef {
-    final user = currentUser;
-
-    if (user == null) return null;
-
-    return FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid)
-        .collection('DailyQuestionSolved');
-  }
-
-  DocumentReference<Map<String, dynamic>>? get _userRef {
-    final user = currentUser;
-
-    if (user == null) return null;
-
-    return FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid);
-  }
-
-  // ============================================================
-  // INITIALIZATION
-  // ============================================================
-
   @override
   void initState() {
     super.initState();
-
-    final initial = widget.initialDate ?? today;
-
-    currentMonth = _clampMonth(initial);
+    _loadCalendar();
   }
 
-  // ============================================================
-  // MONTH NAVIGATION
-  // ============================================================
-
-  bool get canGoPrevious {
-    final previous = DateTime(
-      currentMonth.year,
-      currentMonth.month - 1,
-    );
-
-    return !previous.isBefore(minimumMonth);
-  }
-
-  bool get canGoNext {
-    final next = DateTime(
-      currentMonth.year,
-      currentMonth.month + 1,
-    );
-
-    final maximum = DateTime(today.year, today.month);
-
-    return !next.isAfter(maximum);
-  }
-
-  void _changeMonth(int amount) {
-    final next = DateTime(
-      currentMonth.year,
-      currentMonth.month + amount,
-    );
-
-    if (next.isBefore(minimumMonth)) return;
-
-    final maximum = DateTime(today.year, today.month);
-
-    if (next.isAfter(maximum)) return;
-
-    setState(() {
-      currentMonth = next;
-    });
+  void _loadCalendar() {
+    final now = today;
+    currentMonth = DateTime(now.year, now.month);
+    _availableDatesFuture = _cache.getAvailableDates();
+    final user = currentUser;
+    _solvedStream = user == null ? null : FirebaseFirestore.instance
+        .collection('users')
+        .doc(user.uid)
+        .collection('DailyQuestionSolved')
+        .where(FieldPath.documentId,
+            isGreaterThanOrEqualTo: _dateId(currentMonth))
+        .where(FieldPath.documentId,
+            isLessThanOrEqualTo: _dateId(now))
+        .snapshots();
   }
 
   // ============================================================
@@ -231,7 +144,7 @@ class _DailyQuestionCalendarScreenState
     if (!availableDates.contains(_dateId(selected))) return;
 
     // Never open a future question.
-    if (_isAfter(selected, today)) return;
+    if (!DailyQuestionCacheService.isAllowedDate(selected)) return;
 
     // Never go before November 2026.
     if (!_isAtOrAfterMinimum(selected)) return;
@@ -376,142 +289,37 @@ class _DailyQuestionCalendarScreenState
         ),
       ),
 
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(
-              top: BorderSide(color: Color(0xFFE7E8EE), width: 1),
-            ),
-          ),
-          child: NavigationBar(
-            height: 68,
-            backgroundColor: Colors.white,
-            elevation: 0,
-            selectedIndex: 3,
-            indicatorColor: const Color(0xFFEDEBFF),
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            onDestinationSelected: (index) {
-              // The calendar is opened from the Daily tab. Keep Daily here;
-              // other destinations return to the existing Dashboard route.
-              if (index != 3) {
-                Navigator.of(context).popUntil((route) => route.isFirst);
-              }
-            },
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.home_outlined, color: muted),
-                selectedIcon: Icon(Icons.home_rounded, color: primary),
-                label: 'Home',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.emoji_events_outlined, color: muted),
-                selectedIcon: Icon(Icons.emoji_events_rounded, color: primary),
-                label: 'Contest',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.edit_note_outlined, color: muted),
-                selectedIcon: Icon(Icons.edit_note_rounded, color: primary),
-                label: 'Custom Test',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.today_outlined, color: muted),
-                selectedIcon: Icon(Icons.today_rounded, color: primary),
-                label: 'Daily',
-              ),
-            ],
-          ),
-        ),
-      ),
-
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: _questionsRef.snapshots(),
-
+      body: FutureBuilder<Set<String>>(
+        future: _availableDatesFuture,
         builder: (context, questionSnapshot) {
+          if (questionSnapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator(color: primary));
+          }
           if (questionSnapshot.hasError) {
-            return _errorMessage(
-              'Unable to load questions.',
-            );
+            return _errorMessage('Unable to load questions.');
           }
-
-          if (questionSnapshot.connectionState ==
-                  ConnectionState.waiting &&
-              !questionSnapshot.hasData) {
-            return const Center(
-              child: CircularProgressIndicator(
-                color: primary,
-              ),
-            );
+          final availableDates = (questionSnapshot.data ?? <String>{})
+              .where((id) {
+                final date = _parseDate(id);
+                return date != null && _isAtOrAfterMinimum(date) &&
+                    DailyQuestionCacheService.isAllowedDate(date);
+              }).toSet();
+          if (_solvedStream == null) {
+            return _buildCalendar(availableDates: availableDates, solvedStatuses: {});
           }
-
-          // Collect dates having uploaded questions.
-          final availableDates = <String>{};
-
-          for (final document
-              in questionSnapshot.data?.docs ?? []) {
-            final date = _parseDate(document.id);
-
-            if (date == null) continue;
-
-            if (_isAtOrAfterMinimum(date) &&
-                !_isAfter(date, today)) {
-              availableDates.add(_dateId(date));
-            }
-          }
-
-          final user = currentUser;
-
-          // If user is not logged in, still show the calendar.
-          if (user == null) {
-            return _buildCalendar(
-              availableDates: availableDates,
-              solvedStatuses: {},
-            );
-          }
-
-          return StreamBuilder<
-              QuerySnapshot<Map<String, dynamic>>>(
-            stream: _solvedRef!.snapshots(),
-
+          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: _solvedStream,
             builder: (context, solvedSnapshot) {
               if (solvedSnapshot.hasError) {
-                return _errorMessage(
-                  'Unable to load solved questions.\n${solvedSnapshot.error}',
-                );
+                return _errorMessage('Unable to load solved questions.');
               }
-
-              final solvedDocuments =
-                  solvedSnapshot.data?.docs ?? [];
-
-              final solvedStatuses =
-                  _getSolvedStatuses(solvedDocuments);
-
-              return StreamBuilder<
-                  DocumentSnapshot<Map<String, dynamic>>>(
-                stream: _userRef!.snapshots(),
-
-                builder: (context, userSnapshot) {
-                  if (userSnapshot.hasError) {
-                    return _errorMessage(
-                      'Unable to load streak information.',
-                    );
-                  }
-
-                  final userData =
-                      userSnapshot.data?.data() ?? {};
-
-                  final currentStreak =
-                      (userData['currentStreak'] as num?)
-                              ?.toInt() ??
-                          0;
-
-                  return _buildCalendar(
-                    availableDates: availableDates,
-                    solvedStatuses: solvedStatuses,
-                    currentStreak: currentStreak,
-                  );
-                },
+              if (solvedSnapshot.connectionState == ConnectionState.waiting &&
+                  !solvedSnapshot.hasData) {
+                return const Center(child: CircularProgressIndicator(color: primary));
+              }
+              return _buildCalendar(
+                availableDates: availableDates,
+                solvedStatuses: _getSolvedStatuses(solvedSnapshot.data?.docs ?? []),
               );
             },
           );
@@ -527,7 +335,6 @@ class _DailyQuestionCalendarScreenState
   Widget _buildCalendar({
     required Set<String> availableDates,
     required Map<String, String> solvedStatuses,
-    int currentStreak = 0,
   }) {
     final firstDay = DateTime(currentMonth.year, currentMonth.month, 1);
     final totalDays = DateTime(currentMonth.year, currentMonth.month + 1, 0).day;
@@ -540,13 +347,7 @@ class _DailyQuestionCalendarScreenState
     final monthStatuses = Map<String, String>.fromEntries(
       solvedStatuses.entries.where((entry) => entry.key.startsWith(monthPrefix)),
     );
-    final solvedCount = monthStatuses.length;
-    final activeCount = monthStatuses.values
-        .where((status) => status == 'current_streak')
-        .length;
-    final retrospectiveCount = monthStatuses.values
-        .where((status) => status == 'previous_question_solved')
-        .length;
+    final solvedCount = monthStatuses.keys.where(availableDates.contains).length;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -625,7 +426,7 @@ class _DailyQuestionCalendarScreenState
                     border: Border.all(color: const Color(0xFFE5E6EB)),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.025),
+                        color: Colors.black.withValues(alpha: 0.025),
                         blurRadius: 12,
                         offset: const Offset(0, 4),
                       ),
@@ -686,7 +487,8 @@ class _DailyQuestionCalendarScreenState
                               solvedStatus == 'previous_question_solved';
                           final isToday = _isSameDate(date, today);
                           final isLocked =
-                              !isAvailable || isFuture || isBeforeStart;
+                              !isAvailable || isFuture || isBeforeStart ||
+                               !DailyQuestionCacheService.isCurrentMonth(date);
 
                           return _dayCell(
                             day: day,
@@ -709,188 +511,11 @@ class _DailyQuestionCalendarScreenState
 
                 const SizedBox(height: 15),
 
-                // Previous and Next month controls below the calendar.
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed:
-                            canGoPrevious ? () => _changeMonth(-1) : null,
-                        icon: const Icon(Icons.chevron_left_rounded),
-                        label: const Text('Previous'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: primary,
-                          disabledForegroundColor: Colors.grey.shade400,
-                          side: const BorderSide(color: Color(0xFFDCDDF0)),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: canGoNext ? () => _changeMonth(1) : null,
-                        icon: const Icon(Icons.chevron_right_rounded),
-                        label: const Text('Next'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: primary,
-                          disabledForegroundColor: Colors.grey.shade400,
-                          side: const BorderSide(color: Color(0xFFDCDDF0)),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-
-
               ],
             ),
           ),
         );
       },
-    );
-  }
-
-  // ============================================================
-  // MONTH HEADER
-  // ============================================================
-
-  // ============================================================
-  // STREAK SUMMARY
-  // ============================================================
-
-  Widget _streakSummary(
-    int streak,
-    int activeCount,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFE5E6EB),
-        ),
-      ),
-
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-
-            decoration: BoxDecoration(
-              color: goldenBackground,
-              borderRadius: BorderRadius.circular(14),
-            ),
-
-            child: const Icon(
-              Icons.local_fire_department_rounded,
-              color: goldenText,
-              size: 29,
-            ),
-          ),
-
-          const SizedBox(width: 13),
-
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Current Streak',
-                  style: TextStyle(
-                    color: muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-
-                const SizedBox(height: 3),
-
-                Text(
-                  '$streak ${streak == 1 ? 'Day' : 'Days'}',
-                  style: const TextStyle(
-                    color: darkText,
-                    fontSize: 21,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const Icon(
-            Icons.local_fire_department_rounded,
-            color: goldenText,
-            size: 22,
-          ),
-
-          const SizedBox(width: 4),
-
-          Text(
-            '$activeCount',
-            style: const TextStyle(
-              color: goldenText,
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ============================================================
-  // LEGEND
-  // ============================================================
-
-  Widget _legend() {
-    return Wrap(
-      alignment: WrapAlignment.center,
-      spacing: 14,
-      runSpacing: 12,
-
-      children: [
-        _legendItem(
-          goldenBackground,
-          goldenText,
-          'Active streak',
-        ),
-
-        _legendItem(
-          greenBackground,
-          greenText,
-          'Broken streak',
-        ),
-
-        _legendItem(
-          blueBackground,
-          blueText,
-          'Past solved',
-        ),
-
-        _legendItem(
-          availableBackground,
-          primary,
-          'Available',
-        ),
-
-        _legendItem(
-          unavailableBackground,
-          muted,
-          'Unavailable',
-          icon: Icons.lock_rounded,
-        ),
-      ],
     );
   }
 
@@ -911,7 +536,7 @@ class _DailyQuestionCalendarScreenState
             color: bg,
             borderRadius: BorderRadius.circular(4),
             border: Border.all(
-              color: fg.withOpacity(0.5),
+              color: fg.withValues(alpha: 0.5),
             ),
           ),
 
@@ -1079,7 +704,7 @@ class _DailyQuestionCalendarScreenState
             const SizedBox(height: 12),
 
             ElevatedButton.icon(
-              onPressed: () => setState(() {}),
+              onPressed: () => setState(_loadCalendar),
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Retry'),
             ),

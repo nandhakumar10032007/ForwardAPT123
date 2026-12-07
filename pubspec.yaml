@@ -29,6 +29,7 @@ dependencies:
   file_picker: ^11.0.2
   cloud_functions: ^6.5.1
   intl: ^0.20.3
+  shared_preferences: ^2.5.5
 
 dev_dependencies:
   flutter_test:

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -6,6 +7,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../screens/question_detailed_view_screen.dart';
 import '../Topics.dart';
+import '../services/question_cache_service.dart';
 import 'widgets/home_filter_widget.dart';
 import '../Profile/profile_screen.dart';
 
@@ -33,7 +35,12 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoadingQuestions = true;
   String? _questionLoadError;
 
-  Stream<DocumentSnapshot<Map<String, dynamic>>>? _userStream;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSubscription;
+  final _cache = QuestionCacheService.instance;
+  final Set<String> _searchedTopics = {};
+  String? _syncedUid;
+  Future<void> _loadQueue = Future<void>.value();
+  int _requestId = 0;
 
   @override
   void initState() {
@@ -52,12 +59,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (user == null) return;
 
-    _userStream = FirebaseFirestore.instance
+    _userSubscription = FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
-        .snapshots();
-
-    _userStream!.listen((snapshot) {
+        .snapshots().listen((snapshot) {
       if (!mounted || !snapshot.exists) return;
 
       final data = snapshot.data();
@@ -87,171 +92,232 @@ class _HomeScreenState extends State<HomeScreen> {
   // LOAD RANDOM UNSOLVED QUESTIONS
   // ============================================================
 
-  Future<void> _loadRandomUnsolvedQuestions() async {
+  Future<void> _loadRandomUnsolvedQuestions() {
     _searchDebounce?.cancel();
-    final user = FirebaseAuth.instance.currentUser;
-
-    if (user == null) {
-      if (!mounted) return;
-      setState(() {
-        _isLoadingQuestions = false;
-        _questionLoadError = 'Please log in to view questions.';
-        _questions = [];
-      });
-      return;
-    }
-
+    final request = ++_requestId;
+    final topic = _selectedTopic;
+    final difficulty = _selectedDifficulty;
+    final status = _selectedStatus;
+    final search = _searchController.text.trim();
     if (mounted) {
       setState(() {
         _isLoadingQuestions = true;
         _questionLoadError = null;
       });
     }
+    _loadQueue = _loadQueue.then((_) async {
+      if (!mounted || request != _requestId) return;
+      await _loadBatch(request, topic, difficulty, status, search);
+    });
+    return _loadQueue;
+  }
 
+  CollectionReference<Map<String, dynamic>> _topicQuestions(String topic) =>
+      FirebaseFirestore.instance.collection('Common_questions')
+          .doc(topic).collection('questions');
+
+  Map<String, dynamic> _questionData(
+    String topic, QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    final data = doc.data();
+    final difficulty = (data['difficulty'] ?? '').toString();
+    return {
+      'documentId': doc.id,
+      'number': (data['questionNo'] ?? '').toString(),
+      'title': (data['title'] ?? 'Untitled Question').toString(),
+      'description': (data['question'] ?? '').toString(),
+      'topic': topic,
+      'difficulty': difficulty.isEmpty ? 'Easy' : difficulty,
+      'answerType': (data['answerType'] ?? '').toString(),
+    };
+  }
+
+  Future<void> _loadBatch(int request, String topic, String difficulty,
+      String status, String search) async {
+    final user = FirebaseAuth.instance.currentUser;
+    bool active() => mounted && request == _requestId &&
+        FirebaseAuth.instance.currentUser?.uid == user?.uid;
+    if (user == null) {
+      if (active()) setState(() {
+        _questions = [];
+        _isLoadingQuestions = false;
+        _questionLoadError = 'Please log in to view questions.';
+      });
+      return;
+    }
+    final uid = user.uid;
+    final topics = topic == 'All Topics' ? Topics.all.toList() : [topic];
+    Future<List<Map<String, dynamic>>> filtered(String mode) =>
+        _cache.getFilteredQuestions(uid: uid, topic: topic,
+            difficulty: difficulty, status: mode, search: search);
     try {
-      final firestore = FirebaseFirestore.instance;
-      final userRef = firestore.collection('users').doc(user.uid);
-
-      // Read questions and this user's solved IDs topic-by-topic.
-      final futures = <Future<QuerySnapshot<Map<String, dynamic>>>>[];
-      for (final topic in Topics.all) {
-        futures.add(
-          firestore.collection('Common_questions')
-              .doc(topic).collection('questions').get(),
-        );
-        futures.add(
-          userRef.collection('solved')
-              .doc(topic).collection('questions').get(),
-        );
+      // Synchronize authoritative solved IDs once per Home session.
+      if (_syncedUid != uid) {
+        _searchedTopics.clear();
+        final snapshots = await Future.wait(Topics.all.map((t) =>
+          FirebaseFirestore.instance.collection('users').doc(uid)
+              .collection('solved').doc(t).collection('questions')
+              .get(const GetOptions(source: Source.server))));
+        final ids = <String>{};
+        for (var i = 0; i < Topics.all.length; i++) {
+          for (final doc in snapshots[i].docs) {
+            ids.add(_cache.createQuestionKey(Topics.all[i], doc.id));
+          }
+        }
+        await _cache.saveSolvedIds(uid, ids);
+        _syncedUid = uid;
       }
+      if (!active()) return;
+      final solvedIds = await _cache.loadSolvedIds(uid);
+      final stored = await _cache.loadQuestions(uid);
+      final known = {for (final q in stored) _cache.questionKey(q)};
 
-      final snapshots = await Future.wait(futures);
-      final unsolved = <Map<String, dynamic>>[];
-      final solved = <Map<String, dynamic>>[];
-      final search = _searchController.text.trim().toLowerCase();
-
-      for (var i = 0; i < Topics.all.length; i++) {
-        final topic = Topics.all[i];
-        final questionSnapshot = snapshots[i * 2];
-        final solvedSnapshot = snapshots[i * 2 + 1];
-        final solvedIds = solvedSnapshot.docs.map((d) => d.id).toSet();
-
-        for (final doc in questionSnapshot.docs) {
-          final data = doc.data();
-          final questionTopic = (data['topic'] ?? topic).toString();
-          final difficulty = (data['difficulty'] ?? '').toString();
-
-          if (_selectedTopic != 'All Topics' &&
-              questionTopic != _selectedTopic) {
-            continue;
+      // Full substring search is retained. Fetch each relevant topic at
+      // most once per Home session, then search its local data.
+      if (search.isNotEmpty) {
+        for (final t in topics) {
+          if (!active()) return;
+          if (_searchedTopics.contains(t)) continue;
+          final snapshot = await _topicQuestions(t)
+              .get(const GetOptions(source: Source.server));
+          await _cache.mergeQuestions(uid,
+              snapshot.docs.map((d) => _questionData(t, d)).toList());
+          _searchedTopics.add(t);
+        }
+      } else {
+        // Refill unsolved questions first. Scan small pages and keep
+        // every fetched question so other filters can reuse them.
+        if (status != 'Solved') {
+          final order = topics.toList()..shuffle(Random());
+          final cursors = <String, String>{};
+          for (final q in stored) {
+            final t = q['topic'].toString();
+            final id = q['documentId'].toString();
+            if (!cursors.containsKey(t) || id.compareTo(cursors[t]!) > 0) {
+              cursors[t] = id;
+            }
           }
-          if (_selectedDifficulty != 'All' &&
-              difficulty.toLowerCase() != _selectedDifficulty.toLowerCase()) {
-            continue;
+          final exhausted = <String>{};
+          final wrapped = <String>{};
+          while (active() && exhausted.length < order.length) {
+            final count = (await filtered('Unsolved')).length;
+            if (count >= QuestionCacheService.batchSize) break;
+            for (final t in order) {
+              if (!active()) return;
+              if (exhausted.contains(t)) continue;
+              final remaining = QuestionCacheService.batchSize -
+                  (await filtered('Unsolved')).length;
+              if (remaining <= 0) break;
+              Query<Map<String, dynamic>> query = _topicQuestions(t)
+                  .orderBy(FieldPath.documentId);
+              if (cursors.containsKey(t)) {
+                query = query.startAfter([cursors[t]!]);
+              }
+              final page = await query.limit(min(remaining, 5))
+                  .get(const GetOptions(source: Source.server));
+              if (page.docs.isEmpty) {
+                if (wrapped.add(t) && cursors.containsKey(t)) {
+                  cursors.remove(t);
+                } else {
+                  exhausted.add(t);
+                }
+                continue;
+              }
+              cursors[t] = page.docs.last.id;
+              final fresh = <Map<String, dynamic>>[];
+              for (final doc in page.docs) {
+                final q = _questionData(t, doc);
+                if (known.add(_cache.questionKey(q))) fresh.add(q);
+              }
+              if (fresh.isNotEmpty) await _cache.mergeQuestions(uid, fresh);
+            }
           }
-
-          final number = (data['questionNo'] ?? '').toString();
-          final title = (data['title'] ?? 'Untitled Question').toString();
-          final description = (data['question'] ?? '').toString();
-
-          // Search is performed against the complete fetched database set,
-          // not only the previous 25 displayed questions.
-          final matchesSearch = search.isEmpty ||
-              title.toLowerCase().contains(search) ||
-              description.toLowerCase().contains(search) ||
-              number.toLowerCase().contains(search);
-          if (!matchesSearch) continue;
-
-          final isSolved = solvedIds.contains(doc.id);
-          final question = <String, dynamic>{
-            'documentId': doc.id,
-            'number': number,
-            'title': title,
-            'description': description,
-            'topic': questionTopic,
-            'difficulty': difficulty.isEmpty ? 'Easy' : difficulty,
-            'answerType': data['answerType'] ?? '',
-            'isSolved': isSolved,
-          };
-
-          if (isSolved) {
-            solved.add(question);
-          } else {
-            unsolved.add(question);
+        }
+        // Solved/Both: fetch missing question details by known solved ID,
+        // without downloading the entire question bank.
+        if (status != 'Unsolved') {
+          final ids = solvedIds.toList()..shuffle(Random());
+          for (final t in topics) {
+            for (final key in ids) {
+              if (!active()) return;
+              if ((await filtered(status)).length >=
+                  QuestionCacheService.batchSize) break;
+              if (known.contains(key)) continue;
+              // The cache service encodes keys as JSON [topic, documentId].
+              final parts = jsonDecode(key) as List;
+              if (parts[0] != t) continue;
+              final doc = await _topicQuestions(t).doc(parts[1].toString())
+                  .get(const GetOptions(source: Source.server));
+              known.add(key);
+              if (!doc.exists) continue;
+              final data = doc.data()!;
+              final d = (data['difficulty'] ?? '').toString();
+              await _cache.mergeQuestions(uid, [{
+                'documentId': doc.id,
+                'number': (data['questionNo'] ?? '').toString(),
+                'title': (data['title'] ?? 'Untitled Question').toString(),
+                'description': (data['question'] ?? '').toString(),
+                'topic': t,
+                'difficulty': d.isEmpty ? 'Easy' : d,
+                'answerType': (data['answerType'] ?? '').toString(),
+              }]);
+            }
           }
         }
       }
-
-      // Randomize within each group. For Both, unsolved always comes first.
-      unsolved.shuffle(Random());
-      solved.shuffle(Random());
-
-      List<Map<String, dynamic>> selectedQuestions;
-      switch (_selectedStatus) {
-        case 'Solved':
-          selectedQuestions = solved.take(25).toList();
-          break;
-        case 'Both':
-          selectedQuestions = [
-            ...unsolved.take(25),
-            ...solved.take(25),
-          ].take(25).toList();
-          break;
-        case 'Unsolved':
-        default:
-          selectedQuestions = unsolved.take(25).toList();
-      }
-
-      if (!mounted) return;
+      final result = await filtered(status);
+      if (!active()) return;
       setState(() {
-        _questions = selectedQuestions;
+        _questions = result;
         _isLoadingQuestions = false;
         _questionLoadError = null;
       });
     } catch (error, stackTrace) {
-      debugPrint('Error loading filtered questions: $error');
+      debugPrint('Error loading questions: $error');
       debugPrintStack(stackTrace: stackTrace);
-      if (!mounted) return;
+      if (!active()) return;
+      List<Map<String, dynamic>> fallback = [];
+      try { fallback = await filtered(status); } catch (_) {}
+      if (!active()) return;
       setState(() {
+        _questions = fallback;
         _isLoadingQuestions = false;
-        _questionLoadError = 'Could not load questions. Please try again.';
+        _questionLoadError = fallback.isEmpty
+            ? 'Could not load questions. Please try again.' : null;
       });
     }
   }
 
-  Future<void> _refreshVisibleSolvedStatuses() async {
+  Future<void> _refreshVisibleSolvedStatuses(
+      Map<String, dynamic> question) async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null || _questions.isEmpty) return;
-
+    if (user == null) return;
+    final topic = question['topic'].toString();
+    final id = question['documentId'].toString();
     try {
-      final userRef =
-          FirebaseFirestore.instance.collection('users').doc(user.uid);
-
-      final statusChecks = await Future.wait(
-        _questions.map((question) {
-          return userRef
-              .collection('solved')
-              .doc(question['topic'].toString())
-              .collection('questions')
-              .doc(question['documentId'].toString())
-              .get();
-        }),
-      );
-
-      if (!mounted) return;
-
+      final doc = await FirebaseFirestore.instance.collection('users')
+          .doc(user.uid).collection('solved').doc(topic)
+          .collection('questions').doc(id)
+          .get(const GetOptions(source: Source.server));
+      if (doc.exists) {
+        await _cache.markQuestionSolved(uid: user.uid,
+            topic: topic, documentId: id);
+      }
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
       setState(() {
-        for (var i = 0; i < _questions.length; i++) {
-          _questions[i]['isSolved'] = statusChecks[i].exists;
+        for (final q in _questions) {
+          if (q['topic'] == topic && q['documentId'] == id) {
+            q['isSolved'] = doc.exists;
+          }
         }
       });
-    } catch (error, stackTrace) {
-      debugPrint('Error refreshing solved question statuses: $error');
-      debugPrintStack(stackTrace: stackTrace);
+    } catch (error) {
+      debugPrint('Error refreshing solved status: $error');
     }
   }
 
   void _onSearchChanged(String value) {
+    ++_requestId;
     _searchDebounce?.cancel();
     _searchDebounce = Timer(
       const Duration(milliseconds: 450),
@@ -263,6 +329,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _userSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -698,7 +765,9 @@ class _HomeScreenState extends State<HomeScreen> {
         // Keep the current list visible even if the selected filter is
         // "Unsolved". The next filter/search refresh applies the filter again.
         if (mounted) {
-          await _refreshVisibleSolvedStatuses();
+          _loadQueue = _loadQueue.then((_) =>
+              _refreshVisibleSolvedStatuses(question));
+          await _loadQueue;
         }
       },
       child: Container(

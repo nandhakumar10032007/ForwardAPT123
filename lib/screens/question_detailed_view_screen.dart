@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/answer_submission_service.dart';
+import '../services/question_cache_service.dart';
 
 class QuestionDetailedViewScreen extends StatefulWidget {
   final String questionId;
@@ -74,6 +75,29 @@ class _QuestionDetailedViewScreenState
         .doc(topic)
         .collection('questions')
         .doc(widget.questionId);
+  }
+
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _questionStream;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _solvedStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _initializeStreams();
+  }
+
+  void _initializeStreams() {
+    _questionStream = _questionReference.snapshots();
+    _solvedStream = _solvedReference?.snapshots();
+  }
+
+  @override
+  void didUpdateWidget(covariant QuestionDetailedViewScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.questionId != widget.questionId ||
+        oldWidget.topic != widget.topic) {
+      _initializeStreams();
+    }
   }
 
   @override
@@ -191,12 +215,31 @@ class _QuestionDetailedViewScreenState
       _answerLabel = 'Checking your answer...';
     });
 
+    final submissionUid = _user?.uid;
+    final submissionTopic = widget.topic ?? '';
+    final submissionQuestionId = widget.questionId;
+
     try {
       final result = await _answerService.submitAnswer(
         questionId: widget.questionId,
         topic: widget.topic ?? '',
         submittedAnswer: submittedAnswer,
       );
+
+      // Cache only a successful submission. A local storage failure
+      // must not turn a successful Firebase submission into an error.
+      if (result.status == AnswerSubmissionStatus.correct &&
+          submissionUid != null && submissionTopic.isNotEmpty) {
+        try {
+          await QuestionCacheService.instance.markQuestionSolved(
+            uid: submissionUid,
+            topic: submissionTopic,
+            documentId: submissionQuestionId,
+          );
+        } catch (error) {
+          debugPrint('Question cache update failed: $error');
+        }
+      }
 
       if (!mounted) return;
 
@@ -659,7 +702,7 @@ class _QuestionDetailedViewScreenState
       ),
       body: SafeArea(
         child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: _questionReference.snapshots(),
+          stream: _questionStream,
           builder: (context, questionSnapshot) {
             if (questionSnapshot.hasError) {
               return _messageState(
@@ -711,7 +754,7 @@ class _QuestionDetailedViewScreenState
 
             return StreamBuilder<
                 DocumentSnapshot<Map<String, dynamic>>>(
-              stream: _solvedReference?.snapshots(),
+              stream: _solvedStream,
               builder: (context, solvedSnapshot) {
                 final isSolved =
                     solvedSnapshot.hasData && solvedSnapshot.data!.exists;
