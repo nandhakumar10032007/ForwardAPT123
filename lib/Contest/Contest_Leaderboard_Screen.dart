@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 
 /// Generates the original contest leaderboard exactly once.
 ///
-/// Generation is initiated only by an admin opening the leaderboard after
+/// Generation is initiated by a signed-in user opening the leaderboard after
 /// End_Time. All rank documents and the completion metadata are committed in
 /// one Firestore batch, so the generation is all-or-nothing.
 class ContestLeaderboardService {
@@ -42,18 +42,14 @@ class ContestLeaderboardService {
     final rankCollection = contestRef.collection('Rank');
     final metadataRef = rankCollection.doc('_metadata');
 
-    final existingRankDocs = await rankCollection.get();
-    final existingMetadata = existingRankDocs.docs
-        .where((doc) => doc.id == '_metadata')
-        .toList();
+    final metadata = await metadataRef.get(const GetOptions(source: Source.server));
+    if (metadata.data()?['Generation_Complete'] == true) return;
 
-    if (existingMetadata.isNotEmpty &&
-        existingMetadata.first.data()['Generation_Complete'] == true) {
-      return;
-    }
-
-    // Rank documents are immutable. If an older/failed implementation left
-    // partial rank documents without metadata, do not overwrite them.
+    // Only two documents are needed to detect incomplete generation:
+    // at most one of them can be the metadata document.
+    final existingRankDocs = await rankCollection.limit(2).get(
+      const GetOptions(source: Source.server),
+    );
     final existingParticipantRanks =
         existingRankDocs.docs.where((doc) => doc.id != '_metadata').toList();
 
@@ -180,7 +176,13 @@ if (rawLastSubmission is! Timestamp) {
       'Contest_ID': contestId,
     });
 
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (_) {
+      // Another client may have completed the immutable batch first.
+      final completed = await metadataRef.get(const GetOptions(source: Source.server));
+      if (completed.data()?['Generation_Complete'] != true) rethrow;
+    }
   }
 }
 
@@ -222,6 +224,45 @@ class _ContestLeaderboardScreenState
   bool _generating = false;
   String? _error;
   String _query = '';
+  Timer? _searchDebounce;
+  Future<QuerySnapshot<Map<String, dynamic>>>? _searchFuture;
+  Future<List<DocumentSnapshot<Map<String, dynamic>>>>? _rankFuture;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _metadataStream;
+  bool _rankReady = false;
+
+  Future<List<DocumentSnapshot<Map<String, dynamic>>>> _fetchRanks() async {
+    final top = await _rankRef.orderBy('Rank').limit(10).get();
+    final docs = <DocumentSnapshot<Map<String, dynamic>>>[...top.docs];
+    final uid = _uid;
+    if (uid != null && !docs.any((doc) => doc.id == uid)) {
+      final mine = await _rankRef.doc(uid).get();
+      if (mine.exists) docs.add(mine);
+    }
+    return docs;
+  }
+
+  void _watchMetadata() {
+    _metadataStream ??= _rankRef.doc('_metadata').snapshots();
+  }
+
+  void _changeSearch(String value) {
+    _searchDebounce?.cancel();
+    final query = value.trim().toLowerCase();
+    setState(() {
+      _query = query;
+      _searchFuture = null;
+    });
+    if (query.isEmpty) return;
+    _searchDebounce = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted || _query != query) return;
+      setState(() {
+        _searchFuture = _rankRef
+            .where('Username_Search', isGreaterThanOrEqualTo: query)
+            .where('Username_Search', isLessThanOrEqualTo: '$query\uf8ff')
+            .limit(20).get();
+      });
+    });
+  }
 
   DocumentReference<Map<String, dynamic>> get _contestRef =>
       FirebaseFirestore.instance
@@ -242,6 +283,7 @@ class _ContestLeaderboardScreenState
   @override
   void dispose() {
     _timer?.cancel();
+    _searchDebounce?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -268,6 +310,7 @@ class _ContestLeaderboardScreenState
         _remaining = _endTime!.difference(DateTime.now());
       });
 
+      if (!_isBeforeEnd) _watchMetadata();
       _startTimer();
 
       // Any signed-in user can trigger one-time generation after the contest.
@@ -302,6 +345,7 @@ class _ContestLeaderboardScreenState
 
       if (left <= Duration.zero) {
         _timer?.cancel();
+        _watchMetadata();
         if (!widget.isPracticeMode) {
           _generateIfEnded();
         }
@@ -417,14 +461,14 @@ class _ContestLeaderboardScreenState
     );
   }
 
-  List<QueryDocumentSnapshot<Map<String, dynamic>>> _sortedParticipants(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  List<DocumentSnapshot<Map<String, dynamic>>> _sortedParticipants(
+    List<DocumentSnapshot<Map<String, dynamic>>> docs,
   ) {
     final list = docs.where((doc) => doc.id != '_metadata').toList();
 
     list.sort(
-      (a, b) => ((a.data()['Rank'] as num?)?.toInt() ?? 999999).compareTo(
-        (b.data()['Rank'] as num?)?.toInt() ?? 999999,
+      (a, b) => ((a.data()?['Rank'] as num?)?.toInt() ?? 999999).compareTo(
+        (b.data()?['Rank'] as num?)?.toInt() ?? 999999,
       ),
     );
 
@@ -466,7 +510,7 @@ class _ContestLeaderboardScreenState
             height: 42,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: color.withOpacity(.12),
+              color: color.withValues(alpha: .12),
               shape: BoxShape.circle,
             ),
             child: Text(
@@ -522,9 +566,9 @@ class _ContestLeaderboardScreenState
   }
 
   Widget _yourRank(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> participants,
+    List<DocumentSnapshot<Map<String, dynamic>>> participants,
   ) {
-    QueryDocumentSnapshot<Map<String, dynamic>>? mine;
+    DocumentSnapshot<Map<String, dynamic>>? mine;
 
     for (final doc in participants) {
       if (doc.id == _uid) {
@@ -535,7 +579,7 @@ class _ContestLeaderboardScreenState
 
     if (mine == null) return const SizedBox.shrink();
 
-    final data = mine.data();
+    final data = mine.data()!;
     final rank = (data['Rank'] as num?)?.toInt() ?? 0;
     final score = (data['Score'] as num?)?.toDouble() ?? 0.0;
 
@@ -593,19 +637,12 @@ class _ContestLeaderboardScreenState
   }
 
   Widget _searchResults() {
-    final query = _query;
-
-    final stream = _rankRef
-        .where('Username_Search', isGreaterThanOrEqualTo: query)
-        .where(
-          'Username_Search',
-          isLessThanOrEqualTo: '$query\uf8ff',
-        )
-        .limit(20)
-        .snapshots();
-
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: stream,
+    if (_searchFuture == null) {
+      return const Center(child: CircularProgressIndicator(color: _purple));
+    }
+    return FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      key: ValueKey(_query),
+      future: _searchFuture,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return const Text(
@@ -643,7 +680,7 @@ class _ContestLeaderboardScreenState
               style: TextStyle(color: _text, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
-            ...results.map((doc) => _participantTile(doc.data())),
+            ...results.map((doc) => _participantTile(doc.data()!)),
           ],
         );
       },
@@ -651,7 +688,7 @@ class _ContestLeaderboardScreenState
   }
 
   Widget _leaderboard(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
+    List<DocumentSnapshot<Map<String, dynamic>>> allDocs,
   ) {
     final participants = _sortedParticipants(allDocs);
     final topTen = participants.take(10).toList();
@@ -693,9 +730,7 @@ class _ContestLeaderboardScreenState
           _yourRank(participants),
           TextField(
             controller: _search,
-            onChanged: (value) {
-              setState(() => _query = value.trim().toLowerCase());
-            },
+            onChanged: _changeSearch,
             decoration: InputDecoration(
               hintText: 'Search participant by username',
               prefixIcon: const Icon(Icons.search, color: _muted),
@@ -704,7 +739,7 @@ class _ContestLeaderboardScreenState
                   : IconButton(
                       onPressed: () {
                         _search.clear();
-                        setState(() => _query = '');
+                        _changeSearch('');
                       },
                       icon: const Icon(Icons.close),
                     ),
@@ -744,7 +779,7 @@ class _ContestLeaderboardScreenState
               style: TextStyle(color: _muted),
             )
           else
-            ...topTen.map((doc) => _participantTile(doc.data())),
+            ...topTen.map((doc) => _participantTile(doc.data()!)),
         ],
       ),
     );
@@ -859,11 +894,12 @@ class _ContestLeaderboardScreenState
       );
     }
 
+    _watchMetadata();
     return Scaffold(
       backgroundColor: _bg,
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _rankRef.snapshots(),
+        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: _metadataStream,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return Center(
@@ -885,14 +921,33 @@ class _ContestLeaderboardScreenState
               );
             }
 
-            final docs = snapshot.data?.docs ?? [];
-            final entries = _sortedParticipants(docs);
-
-            if (entries.isNotEmpty) {
-              return _leaderboard(docs);
+            final ready = snapshot.data?.data()?['Generation_Complete'] == true;
+            if (!ready) {
+              _rankReady = false;
+              _rankFuture = null;
+              return _emptyLeaderboardMessage();
             }
-
-            return _emptyLeaderboardMessage();
+            if (!_rankReady) {
+              _rankReady = true;
+              _rankFuture = _fetchRanks();
+            }
+            return FutureBuilder<List<DocumentSnapshot<Map<String, dynamic>>>>(
+              future: _rankFuture,
+              builder: (context, ranks) {
+                if (ranks.hasError) {
+                  return Center(child: TextButton(
+                    onPressed: () => setState(() => _rankFuture = _fetchRanks()),
+                    child: const Text('Unable to load leaderboard. Try again.'),
+                  ));
+                }
+                if (ranks.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator(color: _purple));
+                }
+                final docs = ranks.data ?? [];
+                if (docs.isEmpty) return _emptyLeaderboardMessage();
+                return _leaderboard(docs);
+              },
+            );
           },
         ),
       ),

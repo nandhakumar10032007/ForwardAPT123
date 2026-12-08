@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 enum DailyAnswerStatus {
   invalidFormat,
@@ -274,8 +275,11 @@ class DailyQuestionSubmissionService {
       // 9. FIRESTORE TRANSACTION
       // ========================================================
 
-      final transactionResult =
-          await _firestore.runTransaction<Map<String, dynamic>>(
+      // 0: already solved; 1: correct; 2: correct with streak update.
+      int transactionResult;
+      try {
+        transactionResult =
+          await _firestore.runTransaction<int>(
         (transaction) async {
           // Read all required documents before writing.
           final userSnapshot = await transaction.get(userRef);
@@ -283,10 +287,7 @@ class DailyQuestionSubmissionService {
 
           // Prevent duplicate solved records.
           if (solvedSnapshot.exists) {
-            return {
-              'alreadySolved': true,
-              'streakUpdated': false,
-            };
+            return 0;
           }
 
           final userData =
@@ -358,31 +359,45 @@ class DailyQuestionSubmissionService {
             'status': solvedStatus,
           });
 
-          return {
-            'alreadySolved': false,
-            'streakUpdated': streakUpdated,
-          };
+          return streakUpdated ? 2 : 1;
         },
       );
-
-      // ========================================================
-      // 13. RETURN RESULT
-      // ========================================================
-
-      if (transactionResult['alreadySolved'] == true) {
+      } catch (error, stack) {
+        debugPrint('Daily Question transaction failed: $error');
+        debugPrintStack(stackTrace: stack);
+        // A commit may succeed even if the client fails to receive its result.
+        // Confirm the solved record from the server before reporting success.
+        if (_auth.currentUser?.uid == user.uid) {
+          try {
+            final confirmed = await solvedRef.get(
+              const GetOptions(source: Source.server),
+            );
+            if (confirmed.exists && _auth.currentUser?.uid == user.uid) {
+              return const DailyAnswerResult(
+                status: DailyAnswerStatus.alreadySolved,
+                message: 'Correct answer! Your solved record is confirmed.',
+              );
+            }
+          } catch (verificationError) {
+            debugPrint('Daily Question verification failed: $verificationError');
+          }
+        }
+        rethrow;
+      }
+      if (transactionResult == 0) {
         return const DailyAnswerResult(
           status: DailyAnswerStatus.alreadySolved,
           message: 'Correct answer! You have already solved this question.',
         );
       }
-
       return DailyAnswerResult(
         status: DailyAnswerStatus.correct,
         message: 'Correct answer!',
-        streakUpdated:
-            transactionResult['streakUpdated'] == true,
+        streakUpdated: transactionResult == 2,
       );
-    } catch (e) {
+    } catch (e, stack) {
+      debugPrint('Daily Question submission failed: $e');
+      debugPrintStack(stackTrace: stack);
       return const DailyAnswerResult(
         status: DailyAnswerStatus.error,
         message: 'Something went wrong. Please try again.',

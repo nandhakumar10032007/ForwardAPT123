@@ -106,105 +106,11 @@ class ContestSubmitService {
           .collection('Contest_Result')
           .doc(contestId);
 
-      // 4. Fetch contest and question.
-      final contestSnapshot = await contestRef.get();
-      final questionSnapshot = await questionRef.get();
-
-      if (!contestSnapshot.exists || !questionSnapshot.exists) {
-        return const ContestSubmissionResult(
-          status: ContestSubmissionStatus.questionNotFound,
-          message: 'Contest or question not found.',
-        );
-      }
-
-      final contestData = contestSnapshot.data()!;
-      final questionData = questionSnapshot.data()!;
-
-      // 5. Check contest timing.
-      final startTime = contestData['Start_Time'];
-      final endTime = contestData['End_Time'];
-
-      if (startTime is! Timestamp || endTime is! Timestamp) {
-        return const ContestSubmissionResult(
-          status: ContestSubmissionStatus.error,
-          message: 'Contest timing information is invalid.',
-        );
-      }
-
-      final now = DateTime.now();
-
-      if (now.isBefore(startTime.toDate())) {
-        return const ContestSubmissionResult(
-          status: ContestSubmissionStatus.contestNotStarted,
-          message: 'Contest has not started yet.',
-        );
-      }
-
-      if (!now.isBefore(endTime.toDate())) {
-        return const ContestSubmissionResult(
-          status: ContestSubmissionStatus.contestEnded,
-          message: 'Contest has ended. Submissions are closed.',
-        );
-      }
-
-      // 6. Check answer information.
-      final answerType = (questionData['answerType'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-
-      final correctAnswer =
-          (questionData['correctAnswer'] ?? '').toString().trim();
-
-      final difficulty = (questionData['difficulty'] ?? '')
-          .toString()
-          .trim()
-          .toLowerCase();
-
-      if (answerType.isEmpty ||
-          correctAnswer.isEmpty ||
-          !['easy', 'medium', 'hard'].contains(difficulty)) {
-        return const ContestSubmissionResult(
-          status: ContestSubmissionStatus.error,
-          message: 'Question answer information is missing or invalid.',
-        );
-      }
-
-      // 7. Validate answer format.
-      if (!isValidFormat(answer, answerType)) {
-        return const ContestSubmissionResult(
-          status: ContestSubmissionStatus.invalidFormat,
-          message: 'Invalid answer format. Please check your answer.',
-        );
-      }
-
-      // 8. Compare mathematical answer.
-      final isCorrect =
-          isCorrectAnswer(answer, correctAnswer, answerType);
-
-      // 9. Difficulty-based scoring.
-      final awardedMark = switch (difficulty) {
-        'easy' => 1.5,
-        'medium' => 2.5,
-        'hard' => 3.0,
-        _ => 0.0,
-      };
-
-      final penaltyMark = difficulty == 'hard' ? 0.50 : 0.25;
-
-      // 10. Run Firestore transaction.
+      // Read and validate within the same transaction snapshot.
       return await _firestore.runTransaction<ContestSubmissionResult>(
         (transaction) async {
-          // All transaction reads must happen before writes.
-
           final contestCheck = await transaction.get(contestRef);
-          final registrationSnapshot =
-              await transaction.get(registrationRef);
           final questionCheck = await transaction.get(questionRef);
-          final resultSnapshot = await transaction.get(resultRef);
-          final summarySnapshot = await transaction.get(summaryRef);
-          final profileSnapshot =
-              await transaction.get(profileResultRef);
 
           if (!contestCheck.exists || !questionCheck.exists) {
             return const ContestSubmissionResult(
@@ -213,45 +119,94 @@ class ContestSubmitService {
             );
           }
 
-          if (!registrationSnapshot.exists) {
-            return const ContestSubmissionResult(
-              status: ContestSubmissionStatus.notRegistered,
-              message: 'You are not registered for this contest.',
-            );
-          }
+          final contestData = contestCheck.data()!;
+          final questionData = questionCheck.data()!;
 
-          if (!resultSnapshot.exists || !summarySnapshot.exists) {
-            return const ContestSubmissionResult(
-              status: ContestSubmissionStatus.error,
-              message: 'Contest result records are missing.',
-            );
-          }
+          // 5. Check contest timing.
+          final startTime = contestData['Start_Time'];
+          final endTime = contestData['End_Time'];
 
-          // Recheck deadline inside the transaction.
-          final latestContestData = contestCheck.data()!;
-          final latestStart = latestContestData['Start_Time'];
-          final latestEnd = latestContestData['End_Time'];
-
-          if (latestStart is! Timestamp || latestEnd is! Timestamp) {
+          if (startTime is! Timestamp || endTime is! Timestamp) {
             return const ContestSubmissionResult(
               status: ContestSubmissionStatus.error,
               message: 'Contest timing information is invalid.',
             );
           }
 
-          final transactionNow = DateTime.now();
+          final now = DateTime.now();
 
-          if (transactionNow.isBefore(latestStart.toDate())) {
+          if (now.isBefore(startTime.toDate())) {
             return const ContestSubmissionResult(
               status: ContestSubmissionStatus.contestNotStarted,
               message: 'Contest has not started yet.',
             );
           }
 
-          if (!transactionNow.isBefore(latestEnd.toDate())) {
+          if (!now.isBefore(endTime.toDate())) {
             return const ContestSubmissionResult(
               status: ContestSubmissionStatus.contestEnded,
               message: 'Contest has ended. Submissions are closed.',
+            );
+          }
+
+          // 6. Check answer information.
+          final answerType = (questionData['answerType'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+
+          final correctAnswer =
+              (questionData['correctAnswer'] ?? '').toString().trim();
+
+          final difficulty = (questionData['difficulty'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+
+          if (answerType.isEmpty ||
+              correctAnswer.isEmpty ||
+              !['easy', 'medium', 'hard'].contains(difficulty)) {
+            return const ContestSubmissionResult(
+              status: ContestSubmissionStatus.error,
+              message: 'Question answer information is missing or invalid.',
+            );
+          }
+
+          // 7. Validate answer format.
+          if (!isValidFormat(answer, answerType)) {
+            return const ContestSubmissionResult(
+              status: ContestSubmissionStatus.invalidFormat,
+              message: 'Invalid answer format. Please check your answer.',
+            );
+          }
+
+          // 8. Compare mathematical answer.
+          final isCorrect =
+              isCorrectAnswer(answer, correctAnswer, answerType);
+
+          // 9. Difficulty-based scoring.
+          final awardedMark = switch (difficulty) {
+            'easy' => 1.5,
+            'medium' => 2.5,
+            'hard' => 3.0,
+            _ => 0.0,
+          };
+
+          final penaltyMark = difficulty == 'hard' ? 0.50 : 0.25;
+
+          final registrationSnapshot = await transaction.get(registrationRef);
+          if (!registrationSnapshot.exists) {
+            return const ContestSubmissionResult(
+              status: ContestSubmissionStatus.notRegistered,
+              message: 'You are not registered for this contest.',
+            );
+          }
+          final resultSnapshot = await transaction.get(resultRef);
+          final summarySnapshot = await transaction.get(summaryRef);
+          if (!resultSnapshot.exists || !summarySnapshot.exists) {
+            return const ContestSubmissionResult(
+              status: ContestSubmissionStatus.error,
+              message: 'Contest result records are missing.',
             );
           }
 
@@ -272,6 +227,8 @@ class ContestSubmitService {
               penaltyCount: currentPenaltyCount,
             );
           }
+
+          final profileSnapshot = await transaction.get(profileResultRef);
 
           // 12. Wrong answer: apply penalty for every attempt
           // and update both Final_Score documents in this transaction.
@@ -369,51 +326,6 @@ class ContestSubmitService {
             solvedQuestions.add(questionId);
           }
 
-          // 14. Hard bonus eligibility.
-          // Read all three Hard result documents before writing.
-          bool awardBonus = false;
-
-          if (difficulty == 'hard') {
-            final hardIds = ['H04', 'H05', 'H06'];
-
-            final hardSnapshots = <String, DocumentSnapshot<Map<String, dynamic>>>{};
-
-            for (final hardId in hardIds) {
-              final hardRef =
-                  registrationRef.collection('Result').doc(hardId);
-
-              hardSnapshots[hardId] =
-                  await transaction.get(hardRef);
-            }
-
-            bool allHardSolvedWithoutWrong = true;
-
-            for (final hardId in hardIds) {
-              final hardData = hardSnapshots[hardId]?.data();
-
-              final isCurrentQuestion = hardId == questionId;
-
-              final solved = isCurrentQuestion ||
-                  (hardData?['Status'] ?? '').toString().toLowerCase() ==
-                      'solved';
-
-              final wrongCount = isCurrentQuestion
-                  ? currentPenaltyCount
-                  : (hardData?['Penalty_Count'] as num?)?.toInt() ?? 0;
-
-              if (!solved || wrongCount != 0) {
-                allHardSolvedWithoutWrong = false;
-                break;
-              }
-            }
-
-            final existingBonus =
-                (summaryData['Bonus_Point'] as num?)?.toDouble() ?? 0.0;
-
-            awardBonus =
-                allHardSolvedWithoutWrong && existingBonus < 1.0;
-          }
-
           final oldBonus =
               (summaryData['Bonus_Point'] as num?)?.toDouble() ?? 0.0;
 
@@ -439,6 +351,12 @@ class ContestSubmitService {
           final newHardMarks =
               marksField == 'Hard_Total_Mark' ? oldMarks + awardedMark : hardMarks;
 
+          // Award the bonus once, after all three Hard questions are solved
+          // without any Hard penalties. No extra Firestore reads are needed.
+          final awardBonus = difficulty == 'hard' &&
+              newHardMarks == 9.0 &&
+              hardPenalty == 0.0 &&
+              oldBonus == 0.0;
           final newBonus = awardBonus ? 1.0 : oldBonus;
 
           final newFinalScore = newEasyMarks +

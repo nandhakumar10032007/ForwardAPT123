@@ -1,17 +1,55 @@
+
 import 'package:flutter/material.dart';
 
+import '../services/contest_session_service.dart';
 import 'Contest_Questions_Screen.dart';
 import 'Contest_Solving_Screen.dart';
 import 'Contest_Result.dart';
 import 'Contest_Leaderboard_Screen.dart';
 
+// =========================================================
+// SHARED CONTEST SESSION SCOPE
+// =========================================================
+
+class ContestSessionScope extends InheritedWidget {
+  final ContestSessionService session;
+
+  const ContestSessionScope({
+    super.key,
+    required this.session,
+    required super.child,
+  });
+
+  static ContestSessionService of(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<ContestSessionScope>();
+
+    if (scope == null) {
+      throw StateError(
+        'ContestSessionScope was not found.',
+      );
+    }
+
+    return scope.session;
+  }
+
+  @override
+  bool updateShouldNotify(ContestSessionScope oldWidget) {
+    return !identical(session, oldWidget.session);
+  }
+}
+
+// =========================================================
+// CONTEST DASHBOARD
+// =========================================================
+
 class ContestDashboard extends StatefulWidget {
   final String contestId;
 
-  /// True when this dashboard is opened from Previous Contests.
-  ///
-  /// Practice mode is read-only: answering questions must never update
-  /// registration, progress, penalties, scores, or leaderboard data.
+  /// Practice mode is read-only.
+  /// It must never update registration, progress,
+  /// penalties, scores, or leaderboard data.
+
   final bool isPracticeMode;
 
   const ContestDashboard({
@@ -21,22 +59,27 @@ class ContestDashboard extends StatefulWidget {
   });
 
   @override
-  State<ContestDashboard> createState() => _ContestDashboardState();
+  State<ContestDashboard> createState() =>
+      _ContestDashboardState();
 }
 
 class _ContestDashboardState extends State<ContestDashboard> {
   static const Color _primary = Color(0xFF4F46E5);
   static const Color _background = Color(0xFFF7F8FC);
-  static const Color _text = Color(0xFF171923);
   static const Color _muted = Color(0xFF777A87);
 
-  // Always open Questions when entering Contest Dashboard.
+  // Always open Questions first.
   int _selectedIndex = 0;
 
-  // Stores the question selected from the Questions tab.
   String? _selectedQuestionId;
 
-  final List<Map<String, dynamic>> _navigationItems = [
+  // One shared session for this contest dashboard.
+  late final ContestSessionService _session;
+
+  // Only the Questions tab is initialized on entry.
+  final Set<int> _loadedTabs = <int>{0};
+
+  static const List<Map<String, dynamic>> _navigationItems = [
     {
       'title': 'Questions',
       'icon': Icons.list_alt_outlined,
@@ -59,166 +102,178 @@ class _ContestDashboardState extends State<ContestDashboard> {
     },
   ];
 
-  // Bottom navigation selection.
+  // =========================================================
+  // INITIALIZE CONTEST SESSION
+  // =========================================================
+
+  @override
+  void initState() {
+    super.initState();
+
+    _session = ContestSessionService(
+      contestId: widget.contestId,
+      isPracticeMode: widget.isPracticeMode,
+    );
+
+    // The updated Questions and Solving screens will call
+    // session.initialize() when they first use the session.
+    //
+    // This prevents duplicate Firestore listeners while
+    // the existing screens are being migrated.
+  }
+
+  // =========================================================
+  // DISPOSE CONTEST SESSION
+  // =========================================================
+
+  @override
+  void dispose() {
+    _session.dispose();
+    super.dispose();
+  }
+
+  // =========================================================
+  // BOTTOM NAVIGATION
+  // =========================================================
+
   void _onNavigationSelected(int index) {
     if (index < 0 || index >= _navigationItems.length) {
       return;
     }
 
+    if (_selectedIndex == index) {
+      return;
+    }
+
     setState(() {
-      // Directly opening Doing from another tab starts at the first question.
+      // Directly opening Doing from another tab
+      // retains the original navigation behavior.
       if (index == 1 && _selectedIndex != 1) {
         _selectedQuestionId = null;
       }
+
+      // Initialize this tab only on its first visit.
+      _loadedTabs.add(index);
 
       _selectedIndex = index;
     });
   }
 
-  // Called when a student taps a question card.
+  // =========================================================
+  // OPEN SELECTED QUESTION
+  // =========================================================
+
   void _openSelectedQuestion(String questionId) {
     setState(() {
       _selectedQuestionId = questionId;
+
+      // Initialize Doing if it has not been opened.
+      _loadedTabs.add(1);
+
       _selectedIndex = 1;
     });
   }
 
-  // Exit Contest and return to the existing Contest Home route.
+  // =========================================================
+  // EXIT CONTEST
+  // =========================================================
+
   void _goToContestHome() {
     Navigator.of(context).pop();
   }
 
+  // =========================================================
+  // MAIN BUILD
+  // =========================================================
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: _background,
-      body: SafeArea(
-        bottom: false,
-        child: _buildMainContent(),
+    return ContestSessionScope(
+      session: _session,
+      child: Scaffold(
+        backgroundColor: _background,
+        body: SafeArea(
+          bottom: false,
+          child: _buildMainContent(),
+        ),
+        bottomNavigationBar: _buildBottomNavigationBar(),
       ),
-      bottomNavigationBar: _buildBottomNavigationBar(),
     );
   }
 
-  // Main tab content.
+  // =========================================================
+  // LAZY-LOADED TAB CONTENT
+  // =========================================================
+
   Widget _buildMainContent() {
     return IndexedStack(
       index: _selectedIndex,
       children: [
         // TAB 1: QUESTIONS
-        ContestQuestionsScreen(
-          contestId: widget.contestId,
-          onExit: _goToContestHome,
-          onQuestionSelected: _openSelectedQuestion,
-          isPracticeMode: widget.isPracticeMode,
+        _buildLazyTab(
+          index: 0,
+          builder: () => ContestQuestionsScreen(
+            contestId: widget.contestId,
+            onExit: _goToContestHome,
+            onQuestionSelected: _openSelectedQuestion,
+            isPracticeMode: widget.isPracticeMode,
+          ),
         ),
 
         // TAB 2: DOING
-        ContestSolvingScreen(
-          contestId: widget.contestId,
-          initialQuestionId: _selectedQuestionId,
-          isPracticeMode: widget.isPracticeMode,
+        _buildLazyTab(
+          index: 1,
+          builder: () => ContestSolvingScreen(
+            contestId: widget.contestId,
+            initialQuestionId: _selectedQuestionId,
+            isPracticeMode: widget.isPracticeMode,
+          ),
         ),
 
         // TAB 3: RESULT
-        ContestResult(
-          contestId: widget.contestId,
-          isPracticeMode: widget.isPracticeMode,
+        _buildLazyTab(
+          index: 2,
+          builder: () => ContestResult(
+            contestId: widget.contestId,
+            isPracticeMode: widget.isPracticeMode,
+          ),
         ),
 
         // TAB 4: LEADERBOARD
-        ContestLeaderboardScreen(
-          contestId: widget.contestId,
-          isPracticeMode: widget.isPracticeMode,
+        _buildLazyTab(
+          index: 3,
+          builder: () => ContestLeaderboardScreen(
+            contestId: widget.contestId,
+            isPracticeMode: widget.isPracticeMode,
+          ),
         ),
       ],
     );
   }
 
-  // Coming Soon pages.
-  Widget _buildComingSoonPage({
-    required String title,
-    required IconData icon,
+  // =========================================================
+  // INITIALIZE EACH TAB ONLY WHEN REQUIRED
+  // =========================================================
+
+  Widget _buildLazyTab({
+    required int index,
+    required Widget Function() builder,
   }) {
-    return Container(
-      width: double.infinity,
-      color: _background,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(25),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 90,
-                height: 90,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEDEBFF),
-                  borderRadius: BorderRadius.circular(26),
-                ),
-                child: Icon(
-                  icon,
-                  size: 43,
-                  color: _primary,
-                ),
-              ),
-              const SizedBox(height: 24),
-              Text(
-                title,
-                style: const TextStyle(
-                  color: _text,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Coming Soon 🚀',
-                style: TextStyle(
-                  color: _primary,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 9),
-              const Text(
-                'We are working on this section.\n'
-                'Stay tuned for something exciting!',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: _muted,
-                  fontSize: 14,
-                  height: 1.6,
-                ),
-              ),
-              const SizedBox(height: 28),
-              OutlinedButton.icon(
-                onPressed: _goToContestHome,
-                icon: const Icon(
-                  Icons.home_rounded,
-                  size: 19,
-                ),
-                label: const Text('Contest Home'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: _primary,
-                  side: const BorderSide(color: _primary),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 13,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(13),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    if (!_loadedTabs.contains(index)) {
+      return const SizedBox.shrink();
+    }
+
+    return TickerMode(
+      key: ValueKey<int>(index),
+      enabled: _selectedIndex == index,
+      child: builder(),
     );
   }
 
-  // Bottom navigation bar.
+  // =========================================================
+  // BOTTOM NAVIGATION BAR
+  // =========================================================
+
   Widget _buildBottomNavigationBar() {
     return Container(
       decoration: const BoxDecoration(
@@ -245,7 +300,8 @@ class _ContestDashboardState extends State<ContestDashboard> {
                   child: _buildNavigationItem(
                     title: item['title'] as String,
                     icon: item['icon'] as IconData,
-                    selectedIcon: item['selectedIcon'] as IconData,
+                    selectedIcon:
+                        item['selectedIcon'] as IconData,
                     isSelected: isSelected,
                     onTap: () => _onNavigationSelected(index),
                   ),
@@ -258,7 +314,10 @@ class _ContestDashboardState extends State<ContestDashboard> {
     );
   }
 
-  // Individual navigation item.
+  // =========================================================
+  // INDIVIDUAL NAVIGATION ITEM
+  // =========================================================
+
   Widget _buildNavigationItem({
     required String title,
     required IconData icon,

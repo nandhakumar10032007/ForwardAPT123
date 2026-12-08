@@ -1,10 +1,8 @@
-import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../services/contest_submit_service.dart';
-import '../answer_type.dart';
+import '../services/contest_session_service.dart';
+import 'Contest_Dashboard.dart';
 
 /// Contest solving screen with Firebase-backed submission and live penalty display.
 class ContestSolvingScreen extends StatefulWidget {
@@ -38,8 +36,7 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
   final TextEditingController _answerController = TextEditingController();
   final FocusNode _answerFocusNode = FocusNode();
   final Map<String, String> _answers = {};
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _questionsStream;
-  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _progressSubscription;
+  ContestSessionService? _session;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _questions = [];
   int _currentIndex = 0;
   bool _loadedInitialSelection = false;
@@ -47,123 +44,61 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
   bool _isSubmitting = false;
   final Set<String> _solvedQuestionIds = {};
   final ContestSubmitService _submitService = ContestSubmitService();
-  bool _hasOriginalRegistration = false;
   String _answerLabel = 'Enter your answer';
 
   @override
-  void initState() {
-    super.initState();
-    _questionsStream = FirebaseFirestore.instance
-        .collection('Contest_Questions')
-        .doc(widget.contestId)
-        .collection('Questions')
-        .snapshots();
-
-    // Restore the original solved state. In practice mode, first verify that
-    // this user actually registered for the original contest. Non-attendees
-    // display zero progress and do not subscribe to a Result subcollection.
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null) {
-      if (widget.isPracticeMode) {
-        _loadOriginalPracticeProgress(uid);
-      } else {
-        _hasOriginalRegistration = true;
-        _listenToProgress(uid);
-      }
-    }
-  }
-
-  Future<void> _loadOriginalPracticeProgress(String uid) async {
-    try {
-      final registration = await FirebaseFirestore.instance
-          .collection('Contest_Questions')
-          .doc(widget.contestId)
-          .collection('Registered')
-          .doc(uid)
-          .get();
-
-      if (!mounted) return;
-
-      if (!registration.exists) {
-        setState(() {
-          _hasOriginalRegistration = false;
-          _solvedQuestionIds.clear();
-        });
-        return;
-      }
-
-      setState(() {
-        _hasOriginalRegistration = true;
-      });
-      _listenToProgress(uid);
-    } catch (_) {
-      // If the user cannot read an original registration, keep the practice
-      // view at zero progress. No write is attempted.
-      if (!mounted) return;
-      setState(() {
-        _hasOriginalRegistration = false;
-        _solvedQuestionIds.clear();
-      });
-    }
-  }
-
-  void _listenToProgress(String uid) {
-    _progressSubscription?.cancel();
-    _progressSubscription = FirebaseFirestore.instance
-        .collection('Contest_Questions')
-        .doc(widget.contestId)
-        .collection('Registered')
-        .doc(uid)
-        .collection('Result')
-        .snapshots()
-        .listen((snapshot) {
-      if (!mounted) return;
-
-      final solvedIds = snapshot.docs
-          .where((doc) =>
-              (doc.data()['Status'] ?? '').toString().toLowerCase() ==
-              'solved')
-          .map((doc) => doc.id)
-          .toSet();
-
-      setState(() {
-        _solvedQuestionIds
-          ..clear()
-          ..addAll(solvedIds);
-      });
-    }, onError: (_) {
-      // Keep the screen usable if historical progress is not readable.
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final session = ContestSessionScope.of(context);
+    if (identical(_session, session)) return;
+    _session?.removeListener(_onSessionChanged);
+    _session = session;
+    session.addListener(_onSessionChanged);
+    _syncSession();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_session, session)) return;
+      session.initialize();
     });
+  }
+
+  void _syncSession() {
+    final session = _session;
+    if (session == null) return;
+    _sortAndSetQuestions(session.questions);
+    // Keep successful local submissions while the shared listener catches up.
+    // Solved status is monotonic for an active contest.
+    if (session.questionsError != null && session.questions.isEmpty) {
+      _solvedQuestionIds.clear();
+      _answers.clear();
+      _answerController.clear();
+    } else if (widget.isPracticeMode) {
+      _solvedQuestionIds
+        ..clear()
+        ..addAll(session.solvedQuestionIds);
+    } else {
+      _solvedQuestionIds.addAll(session.solvedQuestionIds);
+    }
+  }
+
+  void _onSessionChanged() {
+    if (!mounted) return;
+    setState(_syncSession);
   }
 
   @override
   void didUpdateWidget(covariant ContestSolvingScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialQuestionId != widget.initialQuestionId) {
+      _saveCurrentAnswer();
       _loadedInitialSelection = false;
       if (_questions.isNotEmpty) _selectInitialQuestion();
-    }
-
-    if (oldWidget.isPracticeMode != widget.isPracticeMode) {
-      _progressSubscription?.cancel();
-      _solvedQuestionIds.clear();
-      final uid = FirebaseAuth.instance.currentUser?.uid;
-      if (uid != null) {
-        if (widget.isPracticeMode) {
-          _hasOriginalRegistration = false;
-          _loadOriginalPracticeProgress(uid);
-        } else {
-          _hasOriginalRegistration = true;
-          _listenToProgress(uid);
-        }
-      }
     }
   }
 
   @override
   void dispose() {
     _saveCurrentAnswer();
-    _progressSubscription?.cancel();
+    _session?.removeListener(_onSessionChanged);
     _answerController.dispose();
     _answerFocusNode.dispose();
     super.dispose();
@@ -210,7 +145,10 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
       return;
     }
 
-    if (_questions.isEmpty) return;
+    if (_questions.isEmpty) {
+      _currentIndex = 0;
+      return;
+    }
 
     final found = oldId == null
         ? -1
@@ -221,7 +159,7 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
     _currentIndex = nextIndex;
 
     // IMPORTANT:
-    // StreamBuilder can rebuild after every setState(). Restore the answer
+    // Shared session updates may arrive during editing. Restore the answer
     // only if the selected question has actually changed. Otherwise this
     // would clear validation feedback such as "Please enter your answer."
     if (newId != oldId) {
@@ -864,12 +802,13 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
         bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1, color: Color(0xFFE7E8EE))),
       ),
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _questionsStream,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) return _messageState(icon: Icons.cloud_off_rounded, title: 'Could Not Load Questions', message: 'Please check your connection and try again.');
-            if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(color: _primary));
-            _sortAndSetQuestions(snapshot.data!.docs);
+        child: Builder(
+          builder: (context) {
+            final session = _session;
+            if (session == null || session.questionsLoading) {
+              return const Center(child: CircularProgressIndicator(color: _primary));
+            }
+            if (session.questionsError != null) return _messageState(icon: Icons.cloud_off_rounded, title: 'Could Not Load Questions', message: 'Please check your connection and try again.');
             if (_questions.isEmpty) return _messageState(icon: Icons.search_off_rounded, title: 'No Questions Found', message: 'There are no questions available in this contest.');
             final data = _currentData;
             final id = _currentQuestionId ?? '';
@@ -942,65 +881,40 @@ class _ContestSolvingScreenState extends State<ContestSolvingScreen> {
     ]);
   }
 
-  /// Live penalty indicator for the currently displayed question.
-  /// It reads the signed-in student's own Result/{questionId} document.
+  /// Reuses the shared live progress listener; no per-question reads.
   Widget _buildPenaltyIndicator(String questionId) {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return const SizedBox.shrink();
-    if (widget.isPracticeMode && !_hasOriginalRegistration) {
+    final session = _session;
+    if (session == null || !session.hasOriginalRegistration) {
       return const SizedBox.shrink();
     }
-
-    final progressStream = FirebaseFirestore.instance
-        .collection('Contest_Questions')
-        .doc(widget.contestId)
-        .collection('Registered')
-        .doc(uid)
-        .collection('Result')
-        .doc(questionId)
-        .snapshots();
-
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: progressStream,
-      builder: (context, snapshot) {
-        final rawCount = snapshot.data?.data()?['Penalty_Count'];
-        final penaltyCount = rawCount is num
-            ? rawCount.toInt()
-            : int.tryParse(rawCount?.toString() ?? '') ?? 0;
-
-        // Do not occupy any space when there have been no wrong attempts.
-        if (!snapshot.hasData || penaltyCount <= 0) {
-          return const SizedBox.shrink();
-        }
-
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CustomPaint(
-              size: const Size(30, 25),
-              painter: _RedDinosaurPainter(),
+    final penaltyCount = session.getPenaltyCount(questionId);
+    if (penaltyCount <= 0) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        CustomPaint(
+          size: const Size(30, 25),
+          painter: _RedDinosaurPainter(),
+        ),
+        const SizedBox(width: 4),
+        Container(
+          constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+          decoration: const BoxDecoration(
+            color: Color(0xFFDC2626),
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            '$penaltyCount',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
             ),
-            const SizedBox(width: 4),
-            Container(
-              constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-              decoration: const BoxDecoration(
-                color: Color(0xFFDC2626),
-                shape: BoxShape.circle,
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                '$penaltyCount',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 

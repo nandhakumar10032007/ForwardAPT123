@@ -1,7 +1,7 @@
-
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+
+import 'Contest_Dashboard.dart';
 
 class ContestResult extends StatelessWidget {
   final String contestId;
@@ -53,80 +53,43 @@ class ContestResult extends StatelessWidget {
       );
     }
 
-    final registrationReference = FirebaseFirestore.instance
-        .collection('Contest_Questions')
-        .doc(contestId)
-        .collection('Registered')
-        .doc(user.uid);
-
-    final summaryReference = registrationReference
-        .collection('Result')
-        .doc('Summary');
+    final session = ContestSessionScope.of(context);
 
     return Scaffold(
       backgroundColor: _background,
       body: SafeArea(
-        child: isPracticeMode
-            ? StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                stream: registrationReference.snapshots(),
-                builder: (context, registrationSnapshot) {
-                  if (registrationSnapshot.connectionState ==
-                      ConnectionState.waiting) {
-                    return const Center(
-                      child: CircularProgressIndicator(color: _primary),
-                    );
-                  }
-
-                  if (registrationSnapshot.hasError) {
-                    return const Center(
-                      child: Text(
-                        'Unable to check your original contest attendance.',
-                        style: TextStyle(color: _muted),
-                        textAlign: TextAlign.center,
-                      ),
-                    );
-                  }
-
-                  // A user who never registered has no personal result.
-                  // Show a zero-valued practice summary without attempting
-                  // to read a missing Registered/{uid}/Result/Summary doc.
-                  if (!registrationSnapshot.hasData ||
-                      !registrationSnapshot.data!.exists) {
-                    return _buildNotAttendedResult();
-                  }
-
-                  return _buildSummaryStream(summaryReference);
-                },
-              )
-            : _buildSummaryStream(summaryReference),
-      ),
-    );
-  }
-
-  Widget _buildSummaryStream(
-    DocumentReference<Map<String, dynamic>> summaryReference,
-  ) {
-    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: summaryReference.snapshots(),
-      builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const Center(
-                child: CircularProgressIndicator(
-                  color: _primary,
-                ),
-              );
-            }
-
-            if (snapshot.hasError) {
+        child: ListenableBuilder(
+          listenable: session,
+          builder: (context, child) {
+            if (FirebaseAuth.instance.currentUser?.uid != session.uid) {
               return const Center(
                 child: Text(
-                  'Unable to load contest results.',
-                  style: TextStyle(color: _muted),
+                  'Please login to view your contest result.',
+                  style: TextStyle(color: _text),
                 ),
               );
             }
-
-            if (!snapshot.hasData || !snapshot.data!.exists) {
+            if (session.progressLoading) {
+              return const Center(
+                child: CircularProgressIndicator(color: _primary),
+              );
+            }
+            if (session.progressError != null) {
+              return Center(
+                child: Text(
+                  isPracticeMode && !session.hasOriginalRegistration
+                      ? 'Unable to check your original contest attendance.'
+                      : 'Unable to load contest results.',
+                  style: const TextStyle(color: _muted),
+                  textAlign: TextAlign.center,
+                ),
+              );
+            }
+            if (isPracticeMode && !session.hasOriginalRegistration) {
+              return _buildNotAttendedResult();
+            }
+            final data = session.progress['Summary'];
+            if (data == null) {
               return const Center(
                 child: Text(
                   'Your contest result is not available yet.',
@@ -134,83 +97,86 @@ class ContestResult extends StatelessWidget {
                 ),
               );
             }
+            return _buildSummaryContent(data);
+          },
+        ),
+      ),
+    );
+  }
 
-            final data = snapshot.data!.data() ?? {};
-
-            return SingleChildScrollView(
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (isPracticeMode) ...[
-                    const Text(
-                      'PRACTICE MODE',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: _primary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: .6,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Original contest result — read only',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: _muted,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  // HEADER
-                  const Text(
-                    'Your Contest Results 🏆',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: _text,
-                      fontSize: 23,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  const Text(
-                    'Your performance breakdown',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: _muted,
-                      fontSize: 16,
-                    ),
-                  ),
-
-                  const SizedBox(height: 26),
-
-                  // ROW 1: MARKS
-                  _buildMarksSection(data),
-
-                  const SizedBox(height: 20),
-
-                  // ROW 2: PENALTY BREAKDOWN
-                  _buildPenaltySection(data),
-
-                  const SizedBox(height: 20),
-
-                  // ROW 3: BONUS MARK
-                  _buildBonusSection(data),
-
-                  const SizedBox(height: 20),
-
-                  // ROW 4: YOUR SCORE
-                  _buildScoreSection(data),
-                ],
+  Widget _buildSummaryContent(Map<String, dynamic> data) {
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isPracticeMode) ...[
+            const Text(
+              'PRACTICE MODE',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: _primary,
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                letterSpacing: .6,
               ),
-            );
-      },
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Original contest result — read only',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: _muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          // HEADER
+          const Text(
+            'Your Contest Results 🏆',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _text,
+              fontSize: 23,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          const Text(
+            'Your performance breakdown',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _muted,
+              fontSize: 16,
+            ),
+          ),
+
+          const SizedBox(height: 26),
+
+          // ROW 1: MARKS
+          _buildMarksSection(data),
+
+          const SizedBox(height: 20),
+
+          // ROW 2: PENALTY BREAKDOWN
+          _buildPenaltySection(data),
+
+          const SizedBox(height: 20),
+
+          // ROW 3: BONUS MARK
+          _buildBonusSection(data),
+
+          const SizedBox(height: 20),
+
+          // ROW 4: YOUR SCORE
+          _buildScoreSection(data),
+        ],
+      ),
     );
   }
 
@@ -433,7 +399,7 @@ class ContestResult extends StatelessWidget {
         border: Border.all(color: _border),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.025),
+            color: Colors.black.withValues(alpha: 0.025),
             blurRadius: 12,
             offset: const Offset(0, 3),
           ),

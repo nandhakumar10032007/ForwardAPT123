@@ -166,12 +166,17 @@ class _DailyQuestionSolvingScreenState
         submittedAnswer: answer,
       );
 
+      debugPrint('Daily submission status: ${result.status}');
+      debugPrint('Daily submission message: ${result.message}');
+
       if (result.status == DailyAnswerStatus.correct ||
           result.status == DailyAnswerStatus.alreadySolved) {
         await _rememberSolved(submittedUid, submittedDate);
         if (mounted && _user?.uid == submittedUid &&
             _dateId(_selectedDate) == _dateId(submittedDate)) {
-          setState(() => _solvedFuture = Future.value(true));
+          setState(() {
+  _solvedFuture = Future<bool>.value(true);
+});
         }
       }
       if (!mounted) return;
@@ -203,10 +208,12 @@ class _DailyQuestionSolvingScreenState
       }
 
       setState(() {});
-    } catch (e) {
+    } catch (e, stackTrace) {
+      debugPrint('DAILY UI ERROR: $e');
+      debugPrintStack(stackTrace: stackTrace);
       if (!mounted) return;
       _showSubmissionMessage(
-        'Something went wrong. Please try again.',
+        'UI ERROR: $e',
         Colors.red,
       );
     } finally {

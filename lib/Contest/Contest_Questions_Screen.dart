@@ -2,6 +2,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../services/contest_session_service.dart';
+import 'Contest_Dashboard.dart';
+
 class ContestQuestionsScreen extends StatefulWidget {
   final String contestId;
   final VoidCallback onExit;
@@ -32,44 +35,19 @@ class _ContestQuestionsScreenState extends State<ContestQuestionsScreen> {
 
   final TextEditingController _searchController = TextEditingController();
 
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _questionsStream;
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> _progressStream;
-  late final Future<bool> _practiceRegistrationFuture;
+  ContestSessionService? _session;
 
   @override
-  void initState() {
-    super.initState();
-
-    final user = FirebaseAuth.instance.currentUser;
-
-    final contestDocument = FirebaseFirestore.instance
-        .collection('Contest_Questions')
-        .doc(widget.contestId);
-
-    _questionsStream = contestDocument
-        .collection('Questions')
-        .snapshots();
-
-    if (user == null) {
-      _progressStream = const Stream.empty();
-      _practiceRegistrationFuture = Future<bool>.value(false);
-    } else {
-      final registeredDocument = contestDocument
-          .collection('Registered')
-          .doc(user.uid);
-
-      // Listen to every Result document so solved status and penalties
-      // refresh immediately when the solving screen updates Firestore.
-      _progressStream = registeredDocument
-          .collection('Result')
-          .snapshots();
-
-      // Preserve the existing practice-mode rule: only original contest
-      // participants can see their historical progress.
-      _practiceRegistrationFuture = registeredDocument
-          .get()
-          .then((snapshot) => snapshot.exists);
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final session = ContestSessionScope.of(context);
+    if (identical(_session, session)) return;
+    _session = session;
+    // Initialize outside the build phase: the service notifies listeners.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_session, session)) return;
+      session.initialize();
+    });
   }
 
   @override
@@ -105,67 +83,6 @@ class _ContestQuestionsScreenState extends State<ContestQuestionsScreen> {
       default:
         return 3;
     }
-  }
-
-  Widget _buildProgressContent(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> documents,
-  ) {
-    if (widget.isPracticeMode) {
-      return FutureBuilder<bool>(
-        future: _practiceRegistrationFuture,
-        builder: (context, registrationSnapshot) {
-          if (registrationSnapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(color: _primary),
-            );
-          }
-
-          if (registrationSnapshot.hasError) {
-            return _buildErrorState(
-              'Could not load your contest progress. Please try again.',
-            );
-          }
-
-          // A user who did not attend the original contest has no historical
-          // progress to display. Do not read a missing Result collection.
-          if (registrationSnapshot.data != true) {
-            return _buildQuestionsContent(documents, {});
-          }
-        
-          return _buildProgressStreamContent(documents);
-        },
-      );
-    }
-
-    return _buildProgressStreamContent(documents);
-  }
-
-  Widget _buildProgressStreamContent(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> documents,
-  ) {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _progressStream,
-      builder: (context, progressSnapshot) {
-        if (progressSnapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: CircularProgressIndicator(color: _primary),
-          );
-        }
-
-        if (progressSnapshot.hasError) {
-          return _buildErrorState(
-            'Could not load your contest progress. Please try again.',
-          );
-        }
-
-        final progress = <String, Map<String, dynamic>>{};
-        for (final resultDocument in progressSnapshot.data?.docs ?? []) {
-          progress[resultDocument.id] = resultDocument.data();
-        }
-
-        return _buildQuestionsContent(documents, progress);
-      },
-    );
   }
 
   Widget _buildQuestionsContent(
@@ -253,32 +170,39 @@ class _ContestQuestionsScreenState extends State<ContestQuestionsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final session = _session!;
     return Container(
       color: _background,
       child: SafeArea(
         bottom: false,
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _questionsStream,
-          builder: (context, questionSnapshot) {
-            if (questionSnapshot.connectionState == ConnectionState.waiting) {
-              return const Center(
-                child: CircularProgressIndicator(color: _primary),
+        child: ListenableBuilder(
+          listenable: session,
+          builder: (context, child) {
+            if (FirebaseAuth.instance.currentUser == null ||
+                FirebaseAuth.instance.currentUser?.uid != session.uid) {
+              return _buildErrorState(
+                'Please log in to view contest questions.',
               );
             }
-
-            if (questionSnapshot.hasError) {
+            if (session.questionsError != null) {
               return _buildErrorState(
                 'Could not load contest questions. Please try again.',
               );
             }
-
-            final documents = questionSnapshot.data?.docs ?? [];
-
-            if (FirebaseAuth.instance.currentUser == null) {
-              return _buildErrorState('Please log in to view contest questions.');
+            if (session.progressError != null) {
+              return _buildErrorState(
+                'Could not load your contest progress. Please try again.',
+              );
             }
-
-            return _buildProgressContent(documents);
+            if (session.isLoading) {
+              return const Center(
+                child: CircularProgressIndicator(color: _primary),
+              );
+            }
+            return _buildQuestionsContent(
+              session.questions,
+              session.progress,
+            );
           },
         ),
       ),
