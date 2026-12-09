@@ -4,9 +4,11 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
 
 import '../services/leaderboard_service.dart';
+import 'avatar_picker.dart';
 
 class LeaderBoardScreen extends StatefulWidget {
-  const LeaderBoardScreen({super.key});
+  final bool embedded;
+  const LeaderBoardScreen({super.key, this.embedded = false});
 
   @override
   State<LeaderBoardScreen> createState() =>
@@ -101,379 +103,95 @@ class _LeaderBoardScreenState extends State<LeaderBoardScreen> {
   // REFRESH INFORMATION
   // =========================================================
 
-  Widget _buildRefreshInformation() {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      padding: const EdgeInsets.symmetric(
-        horizontal: 16,
-        vertical: 14,
-      ),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF2F5FA),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'LAST UPDATED',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.black54,
-                    letterSpacing: 0.7,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  _formatTime(_lastUpdateAt),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            height: 35,
-            width: 1,
-            color: Colors.black12,
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'NEXT UPDATE',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.black54,
-                    letterSpacing: 0.7,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  _formatTime(_nextUpdateAt),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF2476D2),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  static const _primary = Color(0xFF4F46E5);
+  static const _indigo = Color(0xFF312E81);
 
-  // =========================================================
-  // TOP THREE
-  // =========================================================
+  Widget _buildRefreshInformation() => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+    child: Text('Updated ${_formatTime(_lastUpdateAt)} · Next update ${_formatTime(_nextUpdateAt)}',
+      style: const TextStyle(color: Color(0xFFD5D7FF), fontSize: 12)),
+  );
 
   Widget _buildTopThree() {
-    if (_entries.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    final first = _entries.isNotEmpty ? _entries[0] : null;
-    final second = _entries.length > 1 ? _entries[1] : null;
-    final third = _entries.length > 2 ? _entries[2] : null;
-
+    final byRank = {for (final entry in _entries) entry.rank: entry};
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [
-            Color(0xFF172B55),
-            Color(0xFF285A94),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(22),
-      ),
-      child: Column(
-        children: [
-          const Text(
-            'TOP PERFORMERS',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              letterSpacing: 1.5,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 22),
-          Row(
+      decoration: BoxDecoration(color: _indigo, borderRadius: BorderRadius.circular(20)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        _buildRefreshInformation(),
+        if (_entries.isNotEmpty)
+          Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 0), child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (second != null)
-                Expanded(
-                  child: _buildPodiumUser(
-                    second,
-                    '🥈',
-                    2,
-                    100,
-                  ),
-                ),
-              if (first != null)
-                Expanded(
-                  child: _buildPodiumUser(
-                    first,
-                    '🥇',
-                    1,
-                    125,
-                  ),
-                ),
-              if (third != null)
-                Expanded(
-                  child: _buildPodiumUser(
-                    third,
-                    '🥉',
-                    3,
-                    85,
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
+            children: [for (final rank in [2, 1, 3]) ...[
+              if (rank != 2) const SizedBox(width: 5),
+              Expanded(child: byRank[rank] == null ? const SizedBox.shrink() : _buildPodiumUser(byRank[rank]!)),
+            ]],
+          )),
+      ]),
     );
   }
 
-  Widget _buildPodiumUser(
-    LeaderboardEntry user,
-    String medal,
-    int rank,
-    double height,
-  ) {
+  Widget _buildPodiumUser(LeaderboardEntry user) {
+    final rank = user.rank;
+    final color = rank == 1 ? const Color(0xFFFFC323) : rank == 2 ? const Color(0xFF6662E8) : const Color(0xFFA5B4FC);
+    final ink = rank == 2 ? Colors.white : const Color(0xFF171923);
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      SizedBox(height: rank == 1 ? 170 : 120, width: double.infinity,
+        child: CustomPaint(painter: _TrophyPersonPainter(rank))),
+      Container(
+        constraints: BoxConstraints(minHeight: rank == 1 ? 122 : rank == 2 ? 100 : 88),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 12),
+        decoration: BoxDecoration(color: color, borderRadius: const BorderRadius.vertical(top: Radius.circular(16))),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Text('$rank', style: TextStyle(color: ink, fontSize: 28, fontWeight: FontWeight.w900)),
+          Text(user.username, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+            style: TextStyle(color: ink, fontSize: 12, fontWeight: FontWeight.w800)),
+          Text('${user.aq} AQ', textAlign: TextAlign.center, style: TextStyle(color: ink, fontSize: 12, fontWeight: FontWeight.w700)),
+        ]),
+      ),
+    ]);
+  }
+
+  Widget _buildLeaderboardRow(LeaderboardEntry user) {
     final isMe = user.userId == _currentUserId;
-
-    return Column(
-      children: [
-        Text(
-          medal,
-          style: const TextStyle(fontSize: 30),
-        ),
-        const SizedBox(height: 7),
-        CircleAvatar(
-          radius: rank == 1 ? 29 : 24,
-          backgroundColor: Colors.white,
-          child: Text(
-            user.username.isNotEmpty
-                ? user.username[0].toUpperCase()
-                : '?',
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 22,
-              color: Color(0xFF172B55),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          user.username,
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: Colors.white,
-            fontWeight:
-                isMe ? FontWeight.w900 : FontWeight.w600,
-            fontSize: 12,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '${user.aq} AQ',
-          style: const TextStyle(
-            color: Colors.white70,
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Container(
-          height: height,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: rank == 1
-                ? const Color(0xFFFFC857)
-                : Colors.white.withValues(alpha: 0.20),
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(12),
-            ),
-          ),
-          child: Text(
-            '#$rank',
-            style: TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-              color: rank == 1
-                  ? const Color(0xFF573B00)
-                  : Colors.white,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // =========================================================
-  // LEADERBOARD ROW
-  // =========================================================
-
-  Widget _buildLeaderboardRow(
-    LeaderboardEntry user,
-  ) {
-    final bool isMe =
-        user.userId == _currentUserId;
-
+    final rank = user.rank;
+    final ink = isMe ? _primary : rank == 1 ? const Color(0xFFA65308) : rank == 2 ? const Color(0xFF475569) : rank == 3 ? const Color(0xFF9A3412) : _primary;
+    final tint = isMe ? const Color(0xFFEEF0FF) : rank == 1 ? const Color(0xFFFFFAE8) : rank == 2 ? const Color(0xFFF3F5F8) : rank == 3 ? const Color(0xFFFFF5E9) : Colors.white;
+    final medal = isMe ? _primary : rank == 1 ? const Color(0xFFFFC323) : rank == 2 ? const Color(0xFFCBD5E1) : rank == 3 ? const Color(0xFFF0B58C) : const Color(0xFFE0E4FF);
+    final previous = _entries.where((e) => e.rank == rank - 1);
+    final gap = previous.isEmpty ? null : previous.first.aq - user.aq;
     return Container(
-      margin: const EdgeInsets.symmetric(
-        horizontal: 16,
-        vertical: 5,
-      ),
-      padding: const EdgeInsets.symmetric(
-        horizontal: 14,
-        vertical: 14,
-      ),
-      decoration: BoxDecoration(
-        color: isMe
-            ? const Color(0xFFE6F1FF)
-            : Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isMe
-              ? const Color(0xFF3985DD)
-              : const Color(0xFFEAECEF),
-          width: isMe ? 1.5 : 1,
-        ),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 38,
-            child: Text(
-              '#${user.rank}',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 16,
-                color: user.rank <= 3
-                    ? const Color(0xFFCE9224)
-                    : Colors.black87,
-              ),
-            ),
-          ),
-          CircleAvatar(
-            radius: 21,
-            backgroundColor: isMe
-                ? const Color(0xFF2476D2)
-                : const Color(0xFFE9EEF5),
-            child: Text(
-              user.username.isNotEmpty
-                  ? user.username[0].toUpperCase()
-                  : '?',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: isMe
-                    ? Colors.white
-                    : const Color(0xFF34445B),
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        user.username,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    if (isMe) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF2476D2),
-                          borderRadius:
-                              BorderRadius.circular(20),
-                        ),
-                        child: const Text(
-                          'YOU',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  isMe ? 'Your position' : 'AQ Ranking',
-                  style: const TextStyle(
-                    color: Colors.black54,
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                '${user.aq}',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFF2476D2),
-                ),
-              ),
-              const Text(
-                'AQ POINTS',
-                style: TextStyle(
-                  fontSize: 9,
-                  color: Colors.black54,
-                  letterSpacing: 0.5,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+      decoration: BoxDecoration(color: tint, borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: isMe ? _primary : rank <= 3 ? medal : const Color(0xFFE7E8EE), width: isMe ? 2 : 1)),
+      child: Row(children: [
+        CircleAvatar(radius: 15, backgroundColor: medal, child: Text('$rank', style: TextStyle(color: isMe ? Colors.white : ink, fontWeight: FontWeight.w800, fontSize: 12))),
+        const SizedBox(width: 8),
+        if (ProfileAvatars.isValid(user.profileAvatar))
+          UserProfileAvatar(
+            username: user.username,
+            avatarId: user.profileAvatar,
+            size: 38,
+          )
+        else
+          CircleAvatar(radius: 19, backgroundColor: isMe ? _primary : medal.withValues(alpha: .45), child: Text(user.username.isEmpty ? '?' : String.fromCharCode(user.username.runes.first).toUpperCase(), style: TextStyle(color: isMe ? Colors.white : ink, fontWeight: FontWeight.w800))),
+        const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Wrap(spacing: 5, runSpacing: 3, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Text(user.username, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Color(0xFF171923))),
+            if (isMe) Container(padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3), decoration: BoxDecoration(color: _primary, borderRadius: BorderRadius.circular(20)), child: const Text('YOU', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold))),
+          ]),
+          if (isMe) Text(gap == null ? 'Your position' : gap <= 0 ? 'Tied AQ with #${rank - 1}' : '$gap pts to match #${rank - 1}', style: const TextStyle(color: _primary, fontSize: 11, fontWeight: FontWeight.w600)),
+        ])),
+        const SizedBox(width: 8),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text('${user.aq}', style: TextStyle(color: ink, fontSize: 19, fontWeight: FontWeight.w900)),
+          const Text('AQ POINTS', style: TextStyle(fontSize: 9, color: Color(0xFF777A87), fontWeight: FontWeight.w600)),
+        ]),
+      ]),
     );
   }
-
-  // =========================================================
-  // EMPTY STATE
-  // =========================================================
 
   Widget _buildEmptyState() {
     return Center(
@@ -542,69 +260,105 @@ class _LeaderBoardScreenState extends State<LeaderBoardScreen> {
   // BUILD
   // =========================================================
 
+  Widget _buildRankings() => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    const Padding(padding: EdgeInsets.only(bottom: 12), child: Text('ALL RANKINGS', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, letterSpacing: 1, color: Color(0xFF5B6070)))),
+    ..._entries.map(_buildLeaderboardRow),
+  ]);
+
   @override
   Widget build(BuildContext context) {
+    if (widget.embedded) {
+      if (_isLoading) {
+        return const Padding(
+          padding: EdgeInsets.all(24),
+          child: Center(child: CircularProgressIndicator(color: _primary)),
+        );
+      }
+      if (_errorMessage != null && _entries.isEmpty) {
+        return _buildErrorState();
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildTopThree(),
+          if (_entries.isEmpty)
+            _buildEmptyState()
+          else ...[
+            const SizedBox(height: 20),
+            _buildRankings(),
+          ],
+        ],
+      );
+    }
     return Scaffold(
-      backgroundColor: const Color(0xFFF7F8FB),
-      appBar: AppBar(
-        elevation: 0,
-        backgroundColor: Colors.white,
-        foregroundColor: const Color(0xFF172B55),
-        centerTitle: true,
-        title: const Text(
-          'Leaderboard',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 19,
-          ),
-        ),
-      ),
-      body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(),
-            )
-          : _errorMessage != null && _entries.isEmpty
-              ? _buildErrorState()
-              : _entries.isEmpty
-                  ? ListView(
-                      physics: const ClampingScrollPhysics(),
-                      children: [
-                        _buildRefreshInformation(),
-                        SizedBox(
-                          height:
-                              MediaQuery.of(context).size.height * 0.45,
-                          child: _buildEmptyState(),
-                        ),
-                      ],
-                    )
-                  : ListView(
-                      physics: const ClampingScrollPhysics(),
-                      children: [
-                        _buildRefreshInformation(),
-                        _buildTopThree(),
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            20,
-                            0,
-                            20,
-                            10,
-                          ),
-                          child: Text(
-                            'ALL RANKINGS',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                              letterSpacing: 1,
-                              color: Color(0xFF34445B),
-                            ),
-                          ),
-                        ),
-                        ..._entries.map(
-                          _buildLeaderboardRow,
-                        ),
-                        const SizedBox(height: 25),
-                      ],
-                    ),
+      backgroundColor: const Color(0xFFF7F8FC),
+      appBar: AppBar(backgroundColor: _indigo, foregroundColor: Colors.white, elevation: 0,
+        title: const Text('Leaderboard', style: TextStyle(fontWeight: FontWeight.w800))),
+      body: _isLoading ? const Center(child: CircularProgressIndicator(color: _primary))
+        : _errorMessage != null && _entries.isEmpty ? _buildErrorState()
+        : LayoutBuilder(builder: (context, viewport) {
+          final desktop = viewport.maxWidth >= 900;
+          return SingleChildScrollView(
+            physics: const ClampingScrollPhysics(),
+            padding: EdgeInsets.all(desktop ? 24 : 12),
+            child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1200),
+              child: _entries.isEmpty ? Column(children: [_buildTopThree(), _buildEmptyState()])
+                : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    _buildTopThree(), const SizedBox(height: 20), _buildRankings(),
+                  ]),
+            )),
+          );
+        }),
     );
   }
+}
+
+// Decorative, scalable trophy illustration; no assets or dependencies.
+class _TrophyPersonPainter extends CustomPainter {
+  final int rank;
+  const _TrophyPersonPainter(this.rank);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = (size.width / 100 < size.height / 150 ? size.width / 100 : size.height / 150);
+    canvas.save();
+    canvas.translate((size.width - 100 * scale) / 2, size.height - 150 * scale);
+    canvas.scale(scale);
+    final p = Paint()..isAntiAlias = true;
+    void oval(double x, double y, double w, double h, Color color) {
+      canvas.drawOval(Rect.fromLTWH(x,y,w,h), p..color = color..style = PaintingStyle.fill);
+    }
+    void line(double x, double y, double x2, double y2, double width, Color color) {
+      canvas.drawLine(Offset(x,y), Offset(x2,y2), p..color = color..strokeWidth = width..strokeCap = StrokeCap.round..style = PaintingStyle.stroke);
+      p.style = PaintingStyle.fill;
+    }
+    final shirt = rank == 1 ? Colors.white : rank == 2 ? const Color(0xFFA5B4FC) : const Color(0xFFFFB86B);
+    final skin = rank == 1 ? const Color(0xFFF4C49B) : rank == 2 ? const Color(0xFFCB936B) : const Color(0xFF9C6548);
+    const dark = Color(0xFF151C35);
+    final cup = rank == 1 ? const Color(0xFFFFC323) : rank == 2 ? const Color(0xFFCBD5E1) : const Color(0xFFE5A16E);
+    line(44,91,44,138,8,dark); line(57,91,57,138,8,dark);
+    oval(33,137,18,8,dark); oval(51,137,18,8,dark);
+    oval(37,37,27,29,skin); oval(37,34,27,14,dark);
+    canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(34,64,34,40), const Radius.circular(13)), p..color = shirt);
+    final cx = rank == 1 ? 50.0 : 79.0;
+    final cy = rank == 1 ? 8.0 : 31.0;
+    if (rank == 1) {
+      line(38,72,25,23,10,shirt); line(63,72,75,23,10,shirt);
+      oval(20,15,11,11,skin); oval(70,15,11,11,skin);
+    } else {
+      line(37,72,29,98,10,shirt); oval(24,93,11,11,skin);
+      line(64,72,79,49,10,shirt); oval(74,43,11,11,skin);
+    }
+    final w = rank == 1 ? 30.0 : 20.0;
+    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(cx-w/2,cy,w,22), const Radius.circular(7)), p..color = cup);
+    p..style = PaintingStyle.stroke..strokeWidth = 3;
+    canvas.drawOval(Rect.fromLTWH(cx-w/2-7,cy+2,13,12),p);
+    canvas.drawOval(Rect.fromLTWH(cx+w/2-6,cy+2,13,12),p);
+    p.style = PaintingStyle.fill;
+    line(cx,cy+20,cx,cy+30,4,cup); line(cx-9,cy+31,cx+9,cy+31,4,cup);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrophyPersonPainter oldDelegate) => oldDelegate.rank != rank;
 }

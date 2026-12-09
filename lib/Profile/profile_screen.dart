@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'leader_board_screen.dart';
 import 'compare_screen.dart';
+import 'avatar_picker.dart';
 import '../services/profile_cache_service.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -34,6 +37,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _email = '';
   int _aq = 0;
   int? _rank;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _aqSubscription;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _rankSubscription;
+  String? _listenerUid;
+  bool _hasLiveAQ = false;
+  String? _profileAvatar;
+  bool _editingAvatar = false;
 
   int _solvedCount = 0;
   int _totalQuestions = 0;
@@ -54,6 +63,60 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _loadProfileData();
+  }
+
+  void _startLiveProfileListeners(String uid) {
+    if (_listenerUid == uid) return;
+    _aqSubscription?.cancel();
+    _rankSubscription?.cancel();
+    _listenerUid = uid;
+    _hasLiveAQ = false;
+    _profileAvatar = null;
+    _aq = 0;
+    _rank = null;
+    final firestore = FirebaseFirestore.instance;
+
+    _aqSubscription = firestore.collection('users').doc(uid).snapshots().listen(
+      (snapshot) {
+        if (!mounted || _listenerUid != uid ||
+            FirebaseAuth.instance.currentUser?.uid != uid || !snapshot.exists) return;
+        _hasLiveAQ = true;
+        final aq = _asInt(snapshot.data()?['AQ']);
+        final avatar = ProfileAvatars.normalize(snapshot.data()?['profileAvatar']);
+        if (_aq != aq || _profileAvatar != avatar) {
+          setState(() {
+            _aq = aq;
+            _profileAvatar = avatar;
+          });
+        }
+      },
+      onError: (Object error) {
+        debugPrint('Live AQ listener error: $error');
+      },
+    );
+
+    _rankSubscription = firestore.collection('AQ_Rank').doc(uid)
+        .snapshots(includeMetadataChanges: true).listen(
+      (snapshot) {
+        if (!mounted || _listenerUid != uid ||
+            FirebaseAuth.instance.currentUser?.uid != uid) return;
+        // Do not replace a published rank with an older local cache value.
+        if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) return;
+        final value = _asInt(snapshot.data()?['Rank']);
+        final rank = value > 0 ? value : null;
+        if (_rank != rank) setState(() => _rank = rank);
+      },
+      onError: (Object error) {
+        debugPrint('Live rank listener error: $error');
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _aqSubscription?.cancel();
+    _rankSubscription?.cancel();
+    super.dispose();
   }
 
   // ============================================================
@@ -106,6 +169,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       return;
     }
     if (!mounted) return;
+    _startLiveProfileListeners(user.uid);
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -119,11 +183,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
         throw StateError('User document not found.');
       }
       final userData = userSnapshot.data()!;
-      final rankData = await cache.getRank(uid: user.uid, fetch: () async {
-        final snapshot = await firestore.collection('AQ_Rank').doc(user.uid)
-            .get(const GetOptions(source: Source.server));
-        return {'rank': _asInt(snapshot.data()?['Rank'])};
-      });
       final available = await cache.getAvailableStatistics(
         fetch: () => _fetchAvailableStatistics(firestore),
       );
@@ -159,8 +218,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       setState(() {
         _userName = name != null && name.isNotEmpty ? name : 'Username';
         _email = user.email ?? '';
-        _aq = _asInt(userData['AQ']);
-        _rank = _asInt(rankData['rank']);
+        if (!_hasLiveAQ) {
+          _aq = _asInt(userData['AQ']);
+          _profileAvatar = ProfileAvatars.normalize(userData['profileAvatar']);
+        }
         _solvedCount = _asInt(userData['problemSolvedCount']);
         _easySolved = _asInt(userData['easySolvedCount']);
         _mediumSolved = _asInt(userData['mediumSolvedCount']);
@@ -268,34 +329,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
       onSelected: (value) {
         switch (value) {
-          case 'leaderboard':
-            Navigator.push(
-            context,
-            MaterialPageRoute(
-             builder: (context) => const LeaderBoardScreen(),
-            ),
-           );
-          break;
           case 'logout':
             _logout();
             break;
         }
       },
       itemBuilder: (context) => [
-        const PopupMenuItem(
-          value: 'leaderboard',
-          child: Row(
-            children: [
-              Icon(
-                Icons.emoji_events_outlined,
-                color: primary,
-              ),
-              SizedBox(width: 12),
-              Text('Leaderboard'),
-            ],
-          ),
-        ),
-        const PopupMenuDivider(),
         const PopupMenuItem(
           value: 'logout',
           child: Row(
@@ -377,7 +416,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
           const Expanded(
             child: Text(
-              'My Profile',
+              'Profile & Leaderboard',
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
@@ -410,25 +449,72 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final maxWidth = desktop ? 1200.0 :
             (viewport.maxWidth >= 600 ? 820.0 : 600.0);
         return SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              desktop ? 28 : 16, 16, desktop ? 28 : 16, 30,
+          padding: EdgeInsets.fromLTRB(
+            desktop ? 28 : 16, 16, desktop ? 28 : 16, 30,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: _cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildUserCard(),
+                        const SizedBox(height: 16),
+                        _buildRankCard(),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _buildProgressDropdown(desktop: desktop),
+                  const SizedBox(height: 24),
+                  const Text('Global Leaderboard', style: TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.w800, color: textDark,
+                  )),
+                  const SizedBox(height: 12),
+                  const LeaderBoardScreen(embedded: true),
+                ],
+              ),
             ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxWidth),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (desktop)
-                      _buildDesktopOverview()
-                    else ...[
-                      _buildUserCard(),
-                      const SizedBox(height: 14),
-                      _buildRankCard(),
-                      const SizedBox(height: 14),
-                      _buildSolvedCard(),
-                    ],
-                const SizedBox(height: 16),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildProgressDropdown({required bool desktop}) {
+    return Container(
+      decoration: _cardDecoration(),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          initiallyExpanded: false,
+          maintainState: true,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          leading: Container(
+            width: 40, height: 40,
+            decoration: BoxDecoration(
+              color: const Color(0xFFEDEBFF),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(Icons.bar_chart_rounded, color: primary, size: 21),
+          ),
+          title: const Text('My Progress', style: TextStyle(
+            color: textDark, fontSize: 15, fontWeight: FontWeight.w800)),
+          iconColor: primary,
+          collapsedIconColor: textGrey,
+          children: [
+            const Divider(height: 1, color: Color(0xFFEEEEF5)),
+            const SizedBox(height: 12),
+            _buildSolvedCard(desktop: desktop),
+            const SizedBox(height: 16),
                 const Text('Difficulty-wise progress', style: TextStyle(
                   fontSize: 16, fontWeight: FontWeight.w800, color: textDark)),
                 const SizedBox(height: 10),
@@ -454,38 +540,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 }),
                 const SizedBox(height: 14),
                 _buildTopicDropdown(),
-                  ],
-                ),
-              ),
-            ),
-        );
-      },
-    );
-  }
-
-  // Desktop-only presentation; reuses the existing profile widgets.
-  Widget _buildDesktopOverview() {
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: _cardDecoration(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildUserCard(),
-                  const SizedBox(height: 16),
-                  _buildRankCard(),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(child: _buildSolvedCard(desktop: true)),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -499,8 +555,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
     border: Border.all(color: const Color(0xFFEEEEF5)),
   );
 
+  Future<void> _changeAvatar() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || _editingAvatar) return;
+    setState(() => _editingAvatar = true);
+    try {
+      final result = await AvatarPicker.show(
+        context: context,
+        username: _userName,
+        currentAvatar: _profileAvatar,
+      );
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid ||
+          result == null || result.avatarId == _profileAvatar) return;
+
+      await FirebaseFirestore.instance.collection('users').doc(uid).update({
+        'profileAvatar': result.firestoreValue,
+      });
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      // The existing user document listener updates the displayed avatar.
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.avatarId == null
+            ? 'Profile avatar removed.' : 'Profile avatar saved.')),
+      );
+    } catch (error) {
+      debugPrint('Avatar update error: $error');
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to save avatar. Please try again.')),
+      );
+    } finally {
+      if (mounted) setState(() => _editingAvatar = false);
+    }
+  }
+
   Widget _buildUserCard() {
-    final name = _userName.trim();
     return Column(
       children: [
         Container(
@@ -512,8 +600,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             border: Border.all(color: Colors.white, width: 4),
             boxShadow: const [BoxShadow(color: Color(0x164F46E5), blurRadius: 12, offset: Offset(0, 4))],
           ),
-          child: Text(name.isEmpty ? '?' : String.fromCharCode(name.runes.first).toUpperCase(),
-            style: const TextStyle(color: primary, fontSize: 32, fontWeight: FontWeight.w800)),
+          child: UserProfileAvatar(
+            username: _userName,
+            avatarId: _profileAvatar,
+            size: 74,
+            onTap: _editingAvatar ? null : _changeAvatar,
+          ),
         ),
         const SizedBox(height: 9),
         Text(_userName, textAlign: TextAlign.center, style: const TextStyle(

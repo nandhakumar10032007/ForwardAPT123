@@ -7,6 +7,7 @@ class LeaderboardEntry {
   final String username;
   final int aq;
   final int rank;
+  final String? profileAvatar;
   final DateTime? lastSubmissionAt;
 
   const LeaderboardEntry({
@@ -15,7 +16,15 @@ class LeaderboardEntry {
     required this.aq,
     required this.rank,
     this.lastSubmissionAt,
+    this.profileAvatar,
   });
+
+  static String? _readAvatar(dynamic value) {
+    return value is String &&
+            RegExp(r"^Avatar_(0[1-9]|10)$").hasMatch(value)
+        ? value
+        : null;
+  }
 
   // =========================================================
   // FIRESTORE TO LEADERBOARD ENTRY
@@ -32,6 +41,7 @@ class LeaderboardEntry {
       username: (data['Username'] ?? 'Student').toString(),
       aq: (data['AQ'] as num?)?.toInt() ?? 0,
       rank: (data['Rank'] as num?)?.toInt() ?? 0,
+      profileAvatar: _readAvatar(data['profileAvatar']),
       lastSubmissionAt: submissionTime is Timestamp
           ? submissionTime.toDate()
           : null,
@@ -52,6 +62,7 @@ class LeaderboardEntry {
       username: (data['username'] ?? 'Student').toString(),
       aq: (data['aq'] as num?)?.toInt() ?? 0,
       rank: (data['rank'] as num?)?.toInt() ?? 0,
+      profileAvatar: _readAvatar(data['profileAvatar']),
       lastSubmissionAt: submissionTime is int
           ? DateTime.fromMillisecondsSinceEpoch(
               submissionTime,
@@ -70,6 +81,7 @@ class LeaderboardEntry {
       'username': username,
       'aq': aq,
       'rank': rank,
+      'profileAvatar': profileAvatar ?? '',
       'lastSubmissionAt':
           lastSubmissionAt?.millisecondsSinceEpoch,
     };
@@ -307,6 +319,7 @@ class LeaderboardService {
             .toString()
             .trim(),
         'aq': (data['AQ'] as num?)?.toInt() ?? 0,
+        'profileAvatar': LeaderboardEntry._readAvatar(data['profileAvatar']) ?? '',
         'lastSubmissionAt': submissionTime is Timestamp
             ? submissionTime
             : null,
@@ -432,6 +445,7 @@ class LeaderboardService {
             'Username': user['username'],
             'AQ': user['aq'],
             'Rank': i + 1,
+            'profileAvatar': user['profileAvatar'],
             'LastSubmissionAt':
                 user['lastSubmissionAt'],
           },

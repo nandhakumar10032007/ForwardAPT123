@@ -1,6 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import 'avatar_picker.dart';
+
 class CompareResultScreen extends StatefulWidget {
   final String user1Id;
   final String user1Name;
@@ -20,6 +22,7 @@ class CompareResultScreen extends StatefulWidget {
 }
 
 class _CompareStats {
+  final String? profileAvatar;
   final int totalSolved;
   final int totalQuestions;
   final int aqPoints;
@@ -32,6 +35,7 @@ class _CompareStats {
   final int hardTotal;
 
   const _CompareStats({
+    required this.profileAvatar,
     required this.totalSolved,
     required this.totalQuestions,
     required this.aqPoints,
@@ -144,6 +148,7 @@ class _CompareResultScreenState extends State<CompareResultScreen> {
     }
 
     return _CompareStats(
+      profileAvatar: ProfileAvatars.normalize(userData['profileAvatar']),
       totalSolved: totalSolved,
       totalQuestions: totalQuestions,
       aqPoints: aqPoints,
@@ -195,7 +200,7 @@ class _CompareResultScreenState extends State<CompareResultScreen> {
     );
   }
 
-  Widget _buildUserHeading() {
+  Widget _buildUserHeading(_CompareStats first, _CompareStats second) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
       decoration: BoxDecoration(
@@ -206,16 +211,27 @@ class _CompareResultScreenState extends State<CompareResultScreen> {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              widget.user1Name,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: primary,
-                fontSize: 14,
-                fontWeight: FontWeight.w800,
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                UserProfileAvatar(
+                  username: widget.user1Name,
+                  avatarId: first.profileAvatar,
+                  size: 64,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  widget.user1Name,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: primary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
             ),
           ),
           Container(
@@ -234,16 +250,27 @@ class _CompareResultScreenState extends State<CompareResultScreen> {
             ),
           ),
           Expanded(
-            child: Text(
-              widget.user2Name,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: primary,
-                fontSize: 14,
-                fontWeight: FontWeight.w800,
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                UserProfileAvatar(
+                  username: widget.user2Name,
+                  avatarId: second.profileAvatar,
+                  size: 64,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  widget.user2Name,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: primary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -317,7 +344,7 @@ class _CompareResultScreenState extends State<CompareResultScreen> {
   Widget _buildComparisonTable(_CompareStats first, _CompareStats second) {
     return Column(
       children: [
-        _buildUserHeading(),
+        _buildUserHeading(first, second),
         const SizedBox(height: 12),
         _buildMetricRow(
           label: 'Total Solved',

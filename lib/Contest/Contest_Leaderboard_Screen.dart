@@ -4,6 +4,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../Profile/avatar_picker.dart';
+
 /// Generates the original contest leaderboard exactly once.
 ///
 /// Generation is initiated by a signed-in user opening the leaderboard after
@@ -229,6 +231,35 @@ class _ContestLeaderboardScreenState
   Future<List<DocumentSnapshot<Map<String, dynamic>>>>? _rankFuture;
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _metadataStream;
   bool _rankReady = false;
+
+  // Cache one avatar lookup per participant for this screen's lifetime.
+  final Map<String, Future<String?>> _avatarRequests = {};
+
+  Future<String?> _fetchAvatar(String uid) async {
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .get();
+      return ProfileAvatars.normalize(snapshot.data()?['profileAvatar']);
+    } catch (error) {
+      debugPrint('Contest avatar lookup failed: $error');
+      return null;
+    }
+  }
+
+  Widget _participantAvatar(String uid, String name, double size) {
+    final request = _avatarRequests.putIfAbsent(uid, () => _fetchAvatar(uid));
+    return FutureBuilder<String?>(
+      key: ValueKey(uid),
+      future: request,
+      builder: (context, snapshot) => UserProfileAvatar(
+        username: name,
+        avatarId: snapshot.data,
+        size: size,
+      ),
+    );
+  }
 
   Future<List<DocumentSnapshot<Map<String, dynamic>>>> _fetchRanks() async {
     final top = await _rankRef.orderBy('Rank').limit(10).get();
@@ -475,7 +506,8 @@ class _ContestLeaderboardScreenState
     return list;
   }
 
-  Widget _participantTile(Map<String, dynamic> data) {
+  Widget _participantTile(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final data = doc.data()!;
     final rank = (data['Rank'] as num?)?.toInt() ?? 0;
     final name = (data['Username'] ?? 'Participant').toString();
     final rawCompletionTime = data['Last_Submission_Time'];
@@ -518,7 +550,9 @@ class _ContestLeaderboardScreenState
               style: TextStyle(color: color, fontWeight: FontWeight.w900),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
+          _participantAvatar(doc.id, name, 38),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -593,7 +627,11 @@ class _ContestLeaderboardScreenState
       ),
       child: Row(
         children: [
-          const Icon(Icons.person_pin_circle, color: _green, size: 30),
+          _participantAvatar(
+            mine.id,
+            (data['Username'] ?? 'You').toString(),
+            42,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -680,7 +718,7 @@ class _ContestLeaderboardScreenState
               style: TextStyle(color: _text, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
-            ...results.map((doc) => _participantTile(doc.data()!)),
+            ...results.map(_participantTile),
           ],
         );
       },
@@ -779,7 +817,7 @@ class _ContestLeaderboardScreenState
               style: TextStyle(color: _muted),
             )
           else
-            ...topTen.map((doc) => _participantTile(doc.data()!)),
+            ...topTen.map(_participantTile),
         ],
       ),
     );

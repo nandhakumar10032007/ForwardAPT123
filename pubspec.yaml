@@ -58,3 +58,4 @@ flutter:
   # App Assets
   assets:
     - assets/app_icon.png
+    - assets/Avatars/

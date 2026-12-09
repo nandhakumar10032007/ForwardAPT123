@@ -10,6 +10,7 @@ import '../Topics.dart';
 import '../services/question_cache_service.dart';
 import 'widgets/home_filter_widget.dart';
 import '../Profile/profile_screen.dart';
+import '../Profile/avatar_picker.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -28,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _searchDebounce;
 
   String _userName = 'Username';
+  String? _profileAvatar;
   int _streak = 0;
 
   List<Map<String, dynamic>> _questions = [];
@@ -76,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> {
             name != null && name.isNotEmpty ? name : 'Username';
 
         _streak = streak < 0 ? 0 : streak;
+        _profileAvatar = ProfileAvatars.normalize(data?['profileAvatar']);
       });
     });
   }
@@ -454,10 +457,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   color: const Color(0xFFDCD8FF),
                 ),
               ),
-              child: const Icon(
-                Icons.person_rounded,
-                color: Color(0xFF4F46E5),
-                size: 25,
+              child: UserProfileAvatar(
+                username: _userName,
+                avatarId: _profileAvatar,
+                size: 44,
               ),
             ),
           ),
