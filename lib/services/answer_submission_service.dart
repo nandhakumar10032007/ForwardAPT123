@@ -12,9 +12,11 @@ enum AnswerSubmissionStatus {
 class AnswerSubmissionResult {
   final AnswerSubmissionStatus status;
   final String message;
+  final int aqEarned;
   AnswerSubmissionResult({
     required this.status,
     required this.message,
+    this.aqEarned = 0,
   });
 }
 class AnswerSubmissionService {
@@ -144,8 +146,8 @@ class AnswerSubmissionService {
         istNow.day,
       );
       // 7. Use a transaction to prevent duplicate updates.
-      final bool wasFirstSubmission =
-          await _firestore.runTransaction<bool>((transaction) async {
+      final int? awardedAQ =
+          await _firestore.runTransaction<int?>((transaction) async {
         // Read all required documents before writing.
         final userSnapshot = await transaction.get(userRef);
         final solvedSnapshot =
@@ -161,7 +163,7 @@ class AnswerSubmissionService {
         // The correct-answer popup will still be shown.
         if (solvedSnapshot.exists ||
             questionSolvedSnapshot.exists) {
-          return false;
+          return null;
         }
         final userData = userSnapshot.data()!;
         final String userName =
@@ -280,7 +282,7 @@ class AnswerSubmissionService {
           'userName': userName,
           'solvedAt': FieldValue.serverTimestamp(),
         });
-        return true;
+        return aqPoints;
       });
       // 13. Always return CORRECT for a mathematically
       // correct answer, even if the user solved it before.
@@ -288,7 +290,8 @@ class AnswerSubmissionService {
       // If already solved, the transaction makes no writes.
       return AnswerSubmissionResult(
         status: AnswerSubmissionStatus.correct,
-        message: wasFirstSubmission
+        aqEarned: awardedAQ ?? 0,
+        message: awardedAQ != null
             ? 'Correct answer!'
             : 'Correct answer! You have already solved this question.',
       );

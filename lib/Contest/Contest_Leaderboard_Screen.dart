@@ -18,6 +18,8 @@ class ContestLeaderboardService {
   final FirebaseFirestore _db;
 
   Future<void> generateIfNeeded(String contestId) async {
+    var stage = "Read contest";
+    try {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) {
       throw Exception('Please sign in to continue.');
@@ -44,11 +46,17 @@ class ContestLeaderboardService {
     final rankCollection = contestRef.collection('Rank');
     final metadataRef = rankCollection.doc('_metadata');
 
+    stage = "Read rank metadata";
     final metadata = await metadataRef.get(const GetOptions(source: Source.server));
-    if (metadata.data()?['Generation_Complete'] == true) return;
+    if (metadata.data()?['Generation_Complete'] == true) {
+      stage = "Distribute ContestAQ";
+      await _awardPending(contestId);
+      return;
+    }
 
     // Only two documents are needed to detect incomplete generation:
     // at most one of them can be the metadata document.
+    stage = "Check existing ranks";
     final existingRankDocs = await rankCollection.limit(2).get(
       const GetOptions(source: Source.server),
     );
@@ -63,6 +71,7 @@ class ContestLeaderboardService {
       );
     }
 
+    stage = "Read registered participants";
     final registeredSnapshot =
         await contestRef.collection('Registered').get();
 
@@ -71,6 +80,7 @@ class ContestLeaderboardService {
     for (final registrationDoc in registeredSnapshot.docs) {
       final registration = registrationDoc.data();
 
+      stage = "Read Summary for ${registrationDoc.id}";
       final summarySnap = await registrationDoc.reference
           .collection('Result')
           .doc('Summary')
@@ -115,7 +125,16 @@ if (rawLastSubmission is! Timestamp) {
       // must match the Rank document ID.
       final participantUid = registrationDoc.id;
 
+      final penalty = ['Easy_Total_Penalty_Mark', 'Medium_Total_Penalty_Mark',
+        'Hard_Total_Penalty_Mark'].fold<double>(0, (sum, key) {
+        final value = summary[key];
+        if (value is! num || !value.isFinite || value < 0) {
+          throw Exception('Invalid penalty for $participantUid');
+        }
+        return sum + value.toDouble();
+      });
       participants.add({
+        'Total_Penalty': penalty,
         'uid': participantUid,
         'Username': displayName,
         'Username_Search': displayName.toLowerCase(),
@@ -166,6 +185,9 @@ if (rawLastSubmission is! Timestamp) {
         'Score': participant['Score'],
         'Last_Submission_Time': participant['Last_Submission_Time'],
         'Rank': index + 1,
+        'ContestAQ': ((100 - (participant['Total_Penalty'] as double)) /
+            (index + 1)).floor().clamp(0, 100).toInt(),
+        'AQ_Awarded': false,
       });
     }
 
@@ -179,11 +201,41 @@ if (rawLastSubmission is! Timestamp) {
     });
 
     try {
+      stage = "Commit rank batch";
       await batch.commit();
     } catch (_) {
       // Another client may have completed the immutable batch first.
       final completed = await metadataRef.get(const GetOptions(source: Source.server));
       if (completed.data()?['Generation_Complete'] != true) rethrow;
+    }
+    stage = "Distribute ContestAQ";
+    await _awardPending(contestId);
+    } catch (e) {
+      throw Exception("$stage: $e");
+    }
+  }
+
+  Future<void> _awardPending(String contestId) async {
+    final ranks = _db.collection('Contest_Questions').doc(contestId).collection('Rank');
+    final pending = await ranks.where('AQ_Awarded', isEqualTo: false)
+        .get(const GetOptions(source: Source.server));
+    for (final doc in pending.docs) {
+      await _db.runTransaction((tx) async {
+        final rank = (await tx.get(doc.reference)).data();
+        if (rank == null || rank['AQ_Awarded'] != false) return;
+        final aq = rank['ContestAQ'] as int;
+        final user = _db.collection('users').doc(doc.id);
+        tx.update(user, {
+          'AQ': FieldValue.increment(aq),
+          'Last_Contest_AQ_ID': contestId,
+        });
+        tx.update(user.collection('Contest_Result').doc(contestId), {
+          'Rank': rank['Rank'],
+          'ContestAQ': aq,
+          'AQ_Awarded': true,
+        });
+        tx.update(doc.reference, {'AQ_Awarded': true});
+      });
     }
   }
 }
@@ -573,6 +625,8 @@ class _ContestLeaderboardScreenState
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: _muted, fontSize: 11),
                 ),
+                Text('ContestAQ: ${data['ContestAQ'] ?? '—'}',
+                    style: const TextStyle(color: _purple, fontSize: 12)),
               ],
             ),
           ),
@@ -658,6 +712,8 @@ class _ContestLeaderboardScreenState
                   'Score: ${score.toStringAsFixed(2)}',
                   style: const TextStyle(color: _muted, fontSize: 13),
                 ),
+                Text('ContestAQ: ${data['ContestAQ'] ?? '—'}',
+                    style: const TextStyle(color: _green, fontSize: 12)),
               ],
             ),
           ),
@@ -964,6 +1020,12 @@ class _ContestLeaderboardScreenState
               _rankReady = false;
               _rankFuture = null;
               return _emptyLeaderboardMessage();
+            }
+            if (!widget.isPracticeMode && _error != null) {
+              return Center(child: TextButton(
+                onPressed: _generateIfEnded,
+                child: Text('AQ distribution incomplete: $_error. Retry'),
+              ));
             }
             if (!_rankReady) {
               _rankReady = true;

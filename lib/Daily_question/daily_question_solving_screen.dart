@@ -184,7 +184,7 @@ class _DailyQuestionSolvingScreenState
       switch (result.status) {
         case DailyAnswerStatus.correct:
           _answerController.clear();
-          _showCorrectAnswerPopup();
+          _showCorrectAnswerPopup(aqEarned: result.aqEarned);
           break;
 
         case DailyAnswerStatus.incorrect:
@@ -243,7 +243,7 @@ class _DailyQuestionSolvingScreenState
   // CORRECT ANSWER POPUP
   // ============================================================
 
-  void _showCorrectAnswerPopup() {
+  void _showCorrectAnswerPopup({int aqEarned = 0}) {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -279,6 +279,12 @@ class _DailyQuestionSolvingScreenState
                   height: 1.5,
                 ),
               ),
+              if (aqEarned > 0) ...[
+                const SizedBox(height: 12),
+                Text('+$aqEarned AQ',
+                    style: const TextStyle(color: Color(0xFF15803D),
+                        fontSize: 22, fontWeight: FontWeight.w800)),
+              ],
               const SizedBox(height: 22),
               SizedBox(
                 width: double.infinity,

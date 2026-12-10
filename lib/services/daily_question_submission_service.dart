@@ -17,11 +17,13 @@ class DailyAnswerResult {
   final DailyAnswerStatus status;
   final String message;
   final bool streakUpdated;
+  final int aqEarned;
 
   const DailyAnswerResult({
     required this.status,
     required this.message,
     this.streakUpdated = false,
+    this.aqEarned = 0,
   });
 }
 
@@ -275,11 +277,11 @@ class DailyQuestionSubmissionService {
       // 9. FIRESTORE TRANSACTION
       // ========================================================
 
-      // 0: already solved; 1: correct; 2: correct with streak update.
-      int transactionResult;
+      // Return the committed reward and streak status together.
+      (int, bool) transactionResult;
       try {
         transactionResult =
-          await _firestore.runTransaction<int>(
+          await _firestore.runTransaction<(int, bool)>(
         (transaction) async {
           // Read all required documents before writing.
           final userSnapshot = await transaction.get(userRef);
@@ -287,7 +289,7 @@ class DailyQuestionSubmissionService {
 
           // Prevent duplicate solved records.
           if (solvedSnapshot.exists) {
-            return 0;
+            return (0, false);
           }
 
           final userData =
@@ -349,6 +351,13 @@ class DailyQuestionSubmissionService {
             );
           }
 
+          final int dailyAQ = isTodayQuestion
+              ? newStreak.clamp(1, 10).toInt() * 3
+              : 3;
+          transaction.set(userRef, {
+            'AQ': FieldValue.increment(dailyAQ),
+          }, SetOptions(merge: true));
+
           // Save every correct answer. The status tells the calendar
           // how this solved date should be displayed.
           transaction.set(solvedRef, {
@@ -357,9 +366,10 @@ class DailyQuestionSubmissionService {
             'questionNo': questionNo,
             'questionID': questionRef.id,
             'status': solvedStatus,
+            'DailyAQ': dailyAQ,
           });
 
-          return streakUpdated ? 2 : 1;
+          return (dailyAQ, streakUpdated);
         },
       );
       } catch (error, stack) {
@@ -384,7 +394,7 @@ class DailyQuestionSubmissionService {
         }
         rethrow;
       }
-      if (transactionResult == 0) {
+      if (transactionResult.$1 == 0) {
         return const DailyAnswerResult(
           status: DailyAnswerStatus.alreadySolved,
           message: 'Correct answer! You have already solved this question.',
@@ -393,7 +403,8 @@ class DailyQuestionSubmissionService {
       return DailyAnswerResult(
         status: DailyAnswerStatus.correct,
         message: 'Correct answer!',
-        streakUpdated: transactionResult == 2,
+        streakUpdated: transactionResult.$2,
+        aqEarned: transactionResult.$1,
       );
     } catch (e, stack) {
       debugPrint('Daily Question submission failed: $e');

@@ -262,7 +262,7 @@ class _QuestionDetailedViewScreenState
             _answerLabel = 'Correct answer!';
           });
 
-          _showCorrectAnswerPopup();
+          _showCorrectAnswerPopup(result.aqEarned);
           break;
 
         case AnswerSubmissionStatus.incorrect:
@@ -312,7 +312,7 @@ class _QuestionDetailedViewScreenState
   // CORRECT ANSWER POPUP
   // ============================================================
 
-  void _showCorrectAnswerPopup() {
+  void _showCorrectAnswerPopup(int aqEarned) {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -350,6 +350,16 @@ class _QuestionDetailedViewScreenState
                   color: _text,
                   fontSize: 15,
                   height: 1.5,
+                ),
+              ),
+
+              const SizedBox(height: 12),
+              Text(
+                '+$aqEarned AQ',
+                style: const TextStyle(
+                  color: Color(0xFF15803D),
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
 
