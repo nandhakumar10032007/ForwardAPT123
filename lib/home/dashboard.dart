@@ -1,7 +1,7 @@
-
 import 'package:flutter/material.dart';
 
 import '../Contest/Contest_Home_Screen.dart';
+import '../Custom_test/custom_test_home_screen.dart';
 import '../Daily_question/daily_question_solving_screen.dart';
 import 'home_screen.dart';
 
@@ -14,27 +14,6 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> {
   int _currentIndex = 0;
-
-  late final List<Widget> _pages;
-
-  @override
-  void initState() {
-    super.initState();
-
-    _pages = [
-      const HomeScreen(),
-
-      const ContestHomeScreen(),
-
-      const _PlaceholderPage(
-        title: 'Custom Test',
-        icon: Icons.edit_note_rounded,
-      ),
-
-      // DAILY QUESTIONS
-      const DailyQuestionSolvingScreen(),
-    ];
-  }
 
   void _onNavigationItemSelected(int index) {
     setState(() {
@@ -49,7 +28,17 @@ class _DashboardState extends State<Dashboard> {
 
       body: IndexedStack(
         index: _currentIndex,
-        children: _pages,
+        children: [
+          const HomeScreen(),
+
+          const ContestHomeScreen(),
+
+          CustomTestHomeScreen(
+            isActive: _currentIndex == 2,
+          ),
+
+          const DailyQuestionSolvingScreen(),
+        ],
       ),
 
       bottomNavigationBar: _buildBottomNavigationBar(),
@@ -143,73 +132,6 @@ class _DashboardState extends State<Dashboard> {
                 color: Color(0xFF4F46E5),
               ),
               label: 'Daily',
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================
-// TEMPORARY CUSTOM TEST PLACEHOLDER
-// ============================================================
-
-class _PlaceholderPage extends StatelessWidget {
-  final String title;
-  final IconData icon;
-
-  const _PlaceholderPage({
-    required this.title,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF7F8FC),
-
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-
-          children: [
-
-            Container(
-              width: 75,
-              height: 75,
-
-              decoration: BoxDecoration(
-                color: const Color(0xFFEDEBFF),
-                borderRadius: BorderRadius.circular(22),
-              ),
-
-              child: Icon(
-                icon,
-                size: 38,
-                color: const Color(0xFF4F46E5),
-              ),
-            ),
-
-            const SizedBox(height: 18),
-
-            Text(
-              title,
-              style: const TextStyle(
-                color: Color(0xFF171923),
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-
-            const SizedBox(height: 8),
-
-            const Text(
-              'Coming soon 🚀',
-              style: TextStyle(
-                color: Color(0xFF777A87),
-                fontSize: 14,
-              ),
             ),
           ],
         ),

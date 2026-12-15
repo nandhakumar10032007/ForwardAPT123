@@ -578,23 +578,6 @@ class ContestSubmitService {
     return (first - second).abs() < 0.0000001;
   }
 
-  double? _fractionValue(String value) {
-    final parts = value.split('/');
-
-    if (parts.length != 2) return null;
-
-    final numerator = double.tryParse(parts[0].trim());
-    final denominator = double.tryParse(parts[1].trim());
-
-    if (numerator == null ||
-        denominator == null ||
-        denominator == 0) {
-      return null;
-    }
-
-    return numerator / denominator;
-  }
-
   bool _compareFractions(String a, String b) {
     final submitted = _fractionParts(a);
     final correct = _fractionParts(b);
@@ -647,44 +630,37 @@ class ContestSubmitService {
     return x;
   }
 
-  double? _mixedFractionValue(String value) {
+  bool _compareMixedFractions(String a, String b) {
+    final submitted = _mixedFractionParts(a);
+    final correct = _mixedFractionParts(b);
+
+    if (submitted == null || correct == null) return false;
+
+    return submitted.$1 == correct.$1 &&
+        submitted.$2 == correct.$2 &&
+        submitted.$3 == correct.$3;
+  }
+
+  (BigInt, BigInt, BigInt)? _mixedFractionParts(String value) {
+    final normalized = value.trim().replaceAll('−', '-');
     final match = RegExp(
-      r'^(\d+)\s+(\d+)\s*/\s*(\d+)$',
-    ).firstMatch(value.trim());
+      r'^(\d+)\s*-\s*(\d+)\s*/\s*(\d+)$',
+    ).firstMatch(normalized);
 
     if (match == null) return null;
 
-    final whole = double.tryParse(match.group(1)!);
-    final numerator = double.tryParse(match.group(2)!);
-    final denominator = double.tryParse(match.group(3)!);
+    final whole = BigInt.tryParse(match.group(1)!);
+    final numerator = BigInt.tryParse(match.group(2)!);
+    final denominator = BigInt.tryParse(match.group(3)!);
 
     if (whole == null ||
         numerator == null ||
         denominator == null ||
-        denominator == 0) {
+        denominator == BigInt.zero) {
       return null;
     }
 
-    return whole + numerator / denominator;
-  }
-
-  double? _answerAsNumber(String value) {
-    final trimmed = value.trim();
-
-    if (trimmed.contains('/')) {
-      return _fractionValue(trimmed) ?? _mixedFractionValue(trimmed);
-    }
-
-    return double.tryParse(trimmed);
-  }
-
-  bool _compareMixedFractions(String a, String b) {
-    final first = _answerAsNumber(a);
-    final second = _answerAsNumber(b);
-
-    if (first == null || second == null) return false;
-
-    return (first - second).abs() < 0.0000001;
+    return (whole, numerator, denominator);
   }
 
   List<BigInt>? _ratioParts(String value) {

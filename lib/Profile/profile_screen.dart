@@ -7,6 +7,7 @@ import 'leader_board_screen.dart';
 import 'compare_screen.dart';
 import 'avatar_picker.dart';
 import '../services/profile_cache_service.dart';
+import 'compare_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -426,12 +427,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
 
           IconButton(
-            tooltip: 'Compare',
-            icon: const Icon(Icons.people_outline_rounded, color: primary),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(
-              builder: (context) => const CompareScreen(),
-            )),
-          ),
+  tooltip: 'Compare',
+  icon: const Icon(Icons.people_outline_rounded, color: primary),
+  onPressed: () => Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (context) => const CompareScreen(),
+    ),
+  ),
+),
           _buildMenu(),
         ],
       ),
