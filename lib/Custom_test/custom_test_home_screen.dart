@@ -42,6 +42,8 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   String? _activeTestId;
   String? _status;
 
+  bool _showGroupTest = false;
+
   bool _loading = true;
   bool _busy = false;
   bool _openingTest = false;
@@ -715,8 +717,27 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         child: Column(
           children: [
             _buildHeader(),
+            _buildTestTabs(),
             Expanded(
-              child: _loading
+              child: _showGroupTest
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.groups_rounded, size: 64, color: _primary),
+                          SizedBox(height: 16),
+                          Text(
+                            'Coming Soon',
+                            style: TextStyle(
+                              color: _text,
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : _loading
                   ? const Center(
                       child: CircularProgressIndicator(color: _primary),
                     )
@@ -766,6 +787,48 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   // ==========================================================
   // HEADER
   // ==========================================================
+
+  Widget _buildTestTabs() {
+    return Container(
+      color: Colors.white,
+      child: Row(
+        children: [
+          Expanded(child: _buildTestTab('Single Test', false)),
+          Expanded(child: _buildTestTab('Group Test', true)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTestTab(String label, bool group) {
+    final selected = _showGroupTest == group;
+    return Material(
+      color: Colors.white,
+      child: InkWell(
+        onTap: () => setState(() => _showGroupTest = group),
+        child: Container(
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: selected ? _primary : _border,
+                width: 3,
+              ),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? _primary : _muted,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _buildHeader() {
     return Container(
