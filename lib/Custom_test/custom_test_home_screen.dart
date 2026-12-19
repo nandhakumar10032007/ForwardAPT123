@@ -5,6 +5,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../Topics.dart';
+import '../Group_test/group_test_home_screen.dart';
+import '../Group_test/group_test_waiting_lobby_screen.dart';
 import '../services/custom_test_session_service.dart';
 import 'custom_test_dashboard.dart';
 import 'custom_test_history_screen.dart';
@@ -27,7 +29,6 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
-
   Set<String> _selectedTopics = Topics.all.toSet();
 
   int _totalQuestions = 20;
@@ -40,6 +41,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   int _testNumber = 0;
 
   String? _activeTestId;
+  String? _activeGroupTestId;
+  String? _groupStatus;
+  int _loadVersion = 0;
   String? _status;
 
   bool _showGroupTest = false;
@@ -68,7 +72,12 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
   bool get _created => _activeTestId != null;
 
-  bool get _locked => _loading || _busy || _created || _loadError != null;
+  bool get _locked =>
+      _loading ||
+      _busy ||
+      _created ||
+      _loadError != null ||
+      _activeGroupTestId != null;
 
   int get _allocated => _easyCount + _mediumCount + _hardCount;
 
@@ -103,6 +112,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   // ==========================================================
 
   Future<void> _loadUserData({bool autoResume = true}) async {
+    final version = ++_loadVersion;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -135,6 +145,22 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
       final activeId = rawId == null || rawId.isEmpty ? null : rawId;
 
+      final rawGroupId = data['activeGroupTestId']?.toString().trim();
+      final groupId = rawGroupId == null || rawGroupId.isEmpty
+          ? null
+          : rawGroupId;
+      String? groupStatus;
+      if (groupId != null) {
+        final group = await _db
+            .collection('GroupTest')
+            .doc(groupId)
+            .get(const GetOptions(source: Source.server));
+        groupStatus = group.data()?['status']?.toString();
+        if (groupStatus == null) {
+          throw StateError('Active Group Test record not found.');
+        }
+      }
+
       Map<String, dynamic>? testData;
 
       if (activeId != null) {
@@ -150,16 +176,17 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         }
       }
 
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
 
       setState(() {
+        _activeGroupTestId = groupId;
+        _groupStatus = groupStatus;
         _userName = name;
         _testNumber = number;
         _activeTestId = activeId;
         _status = testData?['status']?.toString();
 
         if (testData != null) {
-
           _selectedTopics = List<String>.from(testData['topics']).toSet();
 
           _totalQuestions = (testData['totalQuestions'] as num).toInt();
@@ -175,6 +202,16 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
         _loading = false;
       });
+      if (groupId != null) {
+        if (autoResume && widget.isActive && groupStatus == 'notStarted') {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && version == _loadVersion) {
+              _openGroupLobby();
+            }
+          });
+        }
+        return;
+      }
       if (autoResume && widget.isActive && _status == 'running') {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted &&
@@ -188,7 +225,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         });
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
 
       setState(() {
         _loading = false;
@@ -197,10 +234,75 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     }
   }
 
+  Future<void> _openGroupLobby() async {
+    final id = _activeGroupTestId;
+    if (!mounted ||
+        id == null ||
+        _groupStatus != 'notStarted' ||
+        _loading ||
+        _busy ||
+        _openingTest ||
+        _loadError != null ||
+        !widget.isActive ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    setState(() => _openingTest = true);
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => GroupTestWaitingLobbyScreen(testId: id),
+        ),
+      );
+    } catch (error) {
+      if (mounted) _showMessage(error.toString());
+    } finally {
+      if (mounted) {
+        await _loadUserData(autoResume: false);
+        if (mounted) setState(() => _openingTest = false);
+      }
+    }
+  }
+
+  Widget _buildActiveGroup() {
+    final waiting = _groupStatus == 'notStarted';
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Active Group Test: $_activeGroupTestId',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            if (waiting)
+              ElevatedButton(
+                onPressed: _openingTest || _busy ? null : _openGroupLobby,
+                child: const Text('Go to Lobby'),
+              )
+            else
+              const Text(
+                'Group Test navigation is not available in this stage.',
+                textAlign: TextAlign.center,
+              ),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _openingTest || _busy ? null : _loadUserData,
+              child: const Text('Refresh'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // Start once, or resume without changing the original start timestamp.
   Future<void> _startOrResumeTest() async {
     final id = _activeTestId;
     if (id == null ||
+        _activeGroupTestId != null ||
         _busy ||
         _loading ||
         _openingTest ||
@@ -374,6 +476,23 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
     try {
       final userRef = _userRef;
+
+      // Check before fetching questions to avoid unnecessary reads.
+      final profile = await userRef.get(
+        const GetOptions(source: Source.server),
+      );
+      final profileData = profile.data();
+      if (profileData == null) {
+        throw StateError('User profile not found.');
+      }
+      final groupId = profileData['activeGroupTestId'];
+      if (groupId != null && groupId.toString().trim().isNotEmpty) {
+        throw StateError(
+          'You already have an active Group Test. '
+          'Please finish or cancel it first.',
+        );
+      }
+
       final topics = _selectedTopics.toList()..sort();
 
       final easyQuestions = await _selectQuestions('Easy', _easyCount, topics);
@@ -402,6 +521,16 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
         if (activeId != null && activeId.toString().isNotEmpty) {
           throw StateError('You already have an unfinished test.');
+        }
+
+        // Recheck inside the transaction to prevent concurrent creation.
+        final activeGroupId = userData['activeGroupTestId'];
+        if (activeGroupId != null &&
+            activeGroupId.toString().trim().isNotEmpty) {
+          throw StateError(
+            'You already have an active Group Test. '
+            'Please finish or cancel it first.',
+          );
         }
 
         final currentNumber = (userData['testNumber'] as num?)?.toInt() ?? 0;
@@ -717,27 +846,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         child: Column(
           children: [
             _buildHeader(),
-            _buildTestTabs(),
+            if (_activeGroupTestId == null) _buildTestTabs(),
             Expanded(
-              child: _showGroupTest
-                  ? const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.groups_rounded, size: 64, color: _primary),
-                          SizedBox(height: 16),
-                          Text(
-                            'Coming Soon',
-                            style: TextStyle(
-                              color: _text,
-                              fontSize: 24,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  : _loading
+              child: _loading
                   ? const Center(
                       child: CircularProgressIndicator(color: _primary),
                     )
@@ -758,6 +869,10 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
                         ),
                       ),
                     )
+                  : _activeGroupTestId != null
+                  ? _buildActiveGroup()
+                  : _showGroupTest
+                  ? const GroupTestHomeScreen()
                   : SingleChildScrollView(
                       padding: const EdgeInsets.all(20),
                       child: Center(
@@ -805,7 +920,17 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     return Material(
       color: Colors.white,
       child: InkWell(
-        onTap: () => setState(() => _showGroupTest = group),
+        onTap:
+            _loading ||
+                _busy ||
+                _openingTest ||
+                _loadError != null ||
+                _activeGroupTestId != null
+            ? null
+            : () async {
+                setState(() => _showGroupTest = group);
+                if (!group) await _loadUserData();
+              },
         child: Container(
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(vertical: 16),
