@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -56,7 +57,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   bool _openingTest = false;
   String? _loadError;
 
-  static const List<int> _questionOptions = [10, 15, 20, 25];
+  static const List<int> _questionOptions = [10, 15, 20, 25, 30];
 
   static const List<int> _timeOptions = [30, 45, 60, 90];
 
@@ -94,7 +95,12 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       _activeTestId ?? (_userName.isEmpty ? 'Loading...' : _nextTestId);
 
   bool get _validConfiguration =>
-      _selectedTopics.isNotEmpty && _allocated == _totalQuestions;
+      _selectedTopics.isNotEmpty &&
+      _totalQuestions >= 1 &&
+      _totalQuestions <= 30 &&
+      _duration >= 1 &&
+      _duration <= 90 &&
+      _allocated == _totalQuestions;
 
   @override
   void initState() {
@@ -1073,9 +1079,10 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
       _fieldRow(
         'Total Questions',
-        _dropdown(
+        _editableDropdown(
           value: _totalQuestions,
           options: _questionOptions,
+          maximum: 30,
           onChanged: (value) {
             setState(() {
               _totalQuestions = value;
@@ -1129,9 +1136,10 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     final summary = <Widget>[
       _fieldRow(
         'Time',
-        _dropdown(
+        _editableDropdown(
           value: _duration,
           options: _timeOptions,
+          maximum: 90,
           suffix: ' mins',
           onChanged: (value) {
             setState(() => _duration = value);
@@ -1263,27 +1271,20 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     );
   }
 
-  Widget _dropdown({
+  Widget _editableDropdown({
     required int value,
     required List<int> options,
+    required int maximum,
     required ValueChanged<int> onChanged,
     String suffix = '',
   }) {
-    return DropdownButton<int>(
+    return _EditableTestNumber(
       value: value,
-      isExpanded: true,
-      underline: const SizedBox.shrink(),
-      items: options.map((option) {
-        return DropdownMenuItem<int>(
-          value: option,
-          child: Text('$option$suffix'),
-        );
-      }).toList(),
-      onChanged: _locked
-          ? null
-          : (value) {
-              if (value != null) onChanged(value);
-            },
+      options: options,
+      maximum: maximum,
+      enabled: !_locked,
+      onChanged: onChanged,
+      suffix: suffix,
     );
   }
 
@@ -1378,6 +1379,114 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       foregroundColor: Colors.white,
       elevation: 0,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+    );
+  }
+}
+
+/// An inline number editor with an independent preset menu.
+class _EditableTestNumber extends StatefulWidget {
+  const _EditableTestNumber({
+    required this.value,
+    required this.options,
+    required this.maximum,
+    required this.enabled,
+    required this.onChanged,
+    required this.suffix,
+  });
+
+  final int value;
+  final List<int> options;
+  final int maximum;
+  final bool enabled;
+  final ValueChanged<int> onChanged;
+  final String suffix;
+
+  @override
+  State<_EditableTestNumber> createState() => _EditableTestNumberState();
+}
+
+class _EditableTestNumberState extends State<_EditableTestNumber> {
+  late final TextEditingController _controller;
+
+  String get _displayValue => widget.value == 0 ? '' : '${widget.value}';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: _displayValue);
+  }
+
+  @override
+  void didUpdateWidget(covariant _EditableTestNumber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_controller.text != _displayValue) {
+      _controller.value = TextEditingValue(
+        text: _displayValue,
+        selection: TextSelection.collapsed(offset: _displayValue.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _controller,
+            enabled: widget.enabled,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              TextInputFormatter.withFunction((oldValue, newValue) {
+                if (newValue.text.isEmpty) return newValue;
+                if (!RegExp(r'^[0-9]+$').hasMatch(newValue.text)) {
+                  return oldValue;
+                }
+                final number = int.tryParse(newValue.text);
+                if (number == null || number < 1 || number > widget.maximum) {
+                  return oldValue;
+                }
+                return newValue;
+              }),
+            ],
+            style: const TextStyle(fontSize: 16),
+            decoration:
+                const InputDecoration(
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(vertical: 12),
+                ).copyWith(
+                  suffixText: widget.suffix.trim().isEmpty
+                      ? null
+                      : widget.suffix,
+                ),
+            onChanged: (text) => widget.onChanged(int.tryParse(text) ?? 0),
+          ),
+        ),
+        PopupMenuButton<int>(
+          enabled: widget.enabled,
+          tooltip: 'Select preset',
+          icon: const Icon(Icons.arrow_drop_down),
+          padding: EdgeInsets.zero,
+          onSelected: (value) {
+            if (!widget.enabled) return;
+            _controller.text = '$value';
+            widget.onChanged(value);
+          },
+          itemBuilder: (context) => widget.options.map((value) {
+            return PopupMenuItem<int>(
+              value: value,
+              child: Text('$value${widget.suffix}'),
+            );
+          }).toList(),
+        ),
+      ],
     );
   }
 }

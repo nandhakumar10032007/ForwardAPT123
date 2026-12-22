@@ -21,7 +21,7 @@ class _GroupTestHomeScreenState extends State<GroupTestHomeScreen> {
   static const Color _text = Color(0xFF171923);
   static const Color _muted = Color(0xFF777A87);
   static const Color _border = Color(0xFFE7E8EE);
-  static const List<int> _questionOptions = [10, 15, 20, 25];
+  static const List<int> _questionOptions = [10, 15, 20, 25, 30];
   static const List<int> _timeOptions = [30, 45, 60, 90];
   final TextEditingController _codeController = TextEditingController();
   Set<String> _selectedTopics = Topics.all.toSet();
@@ -50,7 +50,12 @@ class _GroupTestHomeScreenState extends State<GroupTestHomeScreen> {
   bool get _created => _testId != null;
   bool get _locked => _loading || _busy || _created || _error != null;
   bool get _valid =>
-      _selectedTopics.isNotEmpty && _allocated == _totalQuestions;
+      _selectedTopics.isNotEmpty &&
+      _totalQuestions >= 1 &&
+      _totalQuestions <= 30 &&
+      _duration >= 1 &&
+      _duration <= 90 &&
+      _allocated == _totalQuestions;
 
   @override
   void initState() {
@@ -549,9 +554,10 @@ class _GroupTestHomeScreenState extends State<GroupTestHomeScreen> {
 
       _fieldRow(
         'Total Questions',
-        _dropdown(
+        _editableDropdown(
           value: _totalQuestions,
           options: _questionOptions,
+          maximum: 30,
           onChanged: (value) {
             setState(() {
               _totalQuestions = value;
@@ -605,9 +611,10 @@ class _GroupTestHomeScreenState extends State<GroupTestHomeScreen> {
     final summary = <Widget>[
       _fieldRow(
         'Time',
-        _dropdown(
+        _editableDropdown(
           value: _duration,
           options: _timeOptions,
+          maximum: 90,
           suffix: ' mins',
           onChanged: (value) {
             setState(() => _duration = value);
@@ -753,6 +760,23 @@ class _GroupTestHomeScreenState extends State<GroupTestHomeScreen> {
     );
   }
 
+  Widget _editableDropdown({
+    required int value,
+    required List<int> options,
+    required int maximum,
+    required ValueChanged<int> onChanged,
+    String suffix = '',
+  }) {
+    return _EditableTestNumber(
+      value: value,
+      options: options,
+      maximum: maximum,
+      enabled: !_locked,
+      onChanged: onChanged,
+      suffix: suffix,
+    );
+  }
+
   Widget _dropdown({
     required int value,
     required List<int> options,
@@ -808,6 +832,111 @@ class _GroupTestHomeScreenState extends State<GroupTestHomeScreen> {
               ? null
               : () => onChanged(count + 1),
           icon: const Icon(Icons.add_circle_outline),
+        ),
+      ],
+    );
+  }
+}
+
+/// An inline number editor with an independent preset menu.
+class _EditableTestNumber extends StatefulWidget {
+  const _EditableTestNumber({
+    required this.value,
+    required this.options,
+    required this.maximum,
+    required this.enabled,
+    required this.onChanged,
+    required this.suffix,
+  });
+
+  final int value;
+  final List<int> options;
+  final int maximum;
+  final bool enabled;
+  final ValueChanged<int> onChanged;
+  final String suffix;
+
+  @override
+  State<_EditableTestNumber> createState() => _EditableTestNumberState();
+}
+
+class _EditableTestNumberState extends State<_EditableTestNumber> {
+  late final TextEditingController _controller;
+
+  String get _displayValue => widget.value == 0 ? '' : '${widget.value}';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: _displayValue);
+  }
+
+  @override
+  void didUpdateWidget(covariant _EditableTestNumber oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_controller.text != _displayValue) {
+      _controller.value = TextEditingValue(
+        text: _displayValue,
+        selection: TextSelection.collapsed(offset: _displayValue.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _controller,
+            enabled: widget.enabled,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              TextInputFormatter.withFunction((oldValue, newValue) {
+                if (newValue.text.isEmpty) return newValue;
+                if (!RegExp(r'^[0-9]+$').hasMatch(newValue.text)) {
+                  return oldValue;
+                }
+                final number = int.tryParse(newValue.text);
+                if (number == null || number < 1 || number > widget.maximum) {
+                  return oldValue;
+                }
+                return newValue;
+              }),
+            ],
+            style: const TextStyle(fontSize: 16),
+            decoration: const InputDecoration(
+              border: InputBorder.none,
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(vertical: 12),
+            ).copyWith(suffixText: widget.suffix.trim().isEmpty
+                ? null
+                : widget.suffix),
+            onChanged: (text) => widget.onChanged(int.tryParse(text) ?? 0),
+          ),
+        ),
+        PopupMenuButton<int>(
+          enabled: widget.enabled,
+          tooltip: 'Select preset',
+          icon: const Icon(Icons.arrow_drop_down),
+          padding: EdgeInsets.zero,
+          onSelected: (value) {
+            if (!widget.enabled) return;
+            _controller.text = '$value';
+            widget.onChanged(value);
+          },
+          itemBuilder: (context) => widget.options.map((value) {
+            return PopupMenuItem<int>(
+              value: value,
+              child: Text('$value${widget.suffix}'),
+            );
+          }).toList(),
         ),
       ],
     );

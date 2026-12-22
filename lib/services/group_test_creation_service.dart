@@ -35,10 +35,6 @@ class GroupTestCreationService {
 
   static const int maxParticipants = 24;
 
-  static const List<int> _questionOptions = [10, 15, 20, 25];
-
-  static const List<int> _durationOptions = [30, 45, 60, 90];
-
   static const List<int> _teamSizeOptions = [1, 2, 3, 4];
 
   static const String _codeCharacters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -174,8 +170,8 @@ class GroupTestCreationService {
       throw StateError('Invalid topic selected.');
     }
 
-    if (!_questionOptions.contains(totalQuestions)) {
-      throw StateError('Invalid total questions.');
+    if (totalQuestions < 1 || totalQuestions > 30) {
+      throw StateError('Total questions must be between 1 and 30.');
     }
 
     if (easyCount < 0 || mediumCount < 0 || hardCount < 0) {
@@ -186,8 +182,8 @@ class GroupTestCreationService {
       throw StateError('Allocated questions must equal total questions.');
     }
 
-    if (!_durationOptions.contains(durationMinutes)) {
-      throw StateError('Invalid test duration.');
+    if (durationMinutes < 1 || durationMinutes > 90) {
+      throw StateError('Test duration must be between 1 and 90 minutes.');
     }
 
     if (!_teamSizeOptions.contains(teamMaxSize)) {
