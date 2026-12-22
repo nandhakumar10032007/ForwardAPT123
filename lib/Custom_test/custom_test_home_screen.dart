@@ -6,8 +6,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../Topics.dart';
 import '../Group_test/group_test_home_screen.dart';
+import '../Group_test/group_test_dashboard.dart';
 import '../Group_test/group_test_waiting_lobby_screen.dart';
 import '../services/custom_test_session_service.dart';
+import '../services/group_test_session_service.dart';
 import 'custom_test_dashboard.dart';
 import 'custom_test_history_screen.dart';
 
@@ -42,6 +44,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
   String? _activeTestId;
   String? _activeGroupTestId;
+  String? _activeGroupTeamId;
   String? _groupStatus;
   int _loadVersion = 0;
   String? _status;
@@ -146,9 +149,11 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       final activeId = rawId == null || rawId.isEmpty ? null : rawId;
 
       final rawGroupId = data['activeGroupTestId']?.toString().trim();
-      final groupId = rawGroupId == null || rawGroupId.isEmpty
+      String? groupId = rawGroupId == null || rawGroupId.isEmpty
           ? null
           : rawGroupId;
+      String? groupTeamId = data['activeGroupTeamId']?.toString().trim();
+      bool groupReleased = false;
       String? groupStatus;
       if (groupId != null) {
         final group = await _db
@@ -158,6 +163,44 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         groupStatus = group.data()?['status']?.toString();
         if (groupStatus == null) {
           throw StateError('Active Group Test record not found.');
+        }
+        final groupData = group.data()!;
+        final start = groupData['startedAt'];
+        final duration = groupData['durationMinutes'];
+        final expired =
+            groupStatus == 'started' &&
+            start is Timestamp &&
+            duration is int &&
+            duration > 0 &&
+            !DateTime.now().isBefore(
+              start.toDate().add(Duration(minutes: duration)),
+            );
+        if (expired || groupStatus == 'completed') {
+          final completed = await GroupTestSessionService.finalizeExpiredTest(
+            testId: groupId,
+            firestore: _db,
+          );
+          if (!completed) {
+            throw StateError('Group Test completion is pending. Please retry.');
+          }
+          final refreshed = await userRef.get(
+            const GetOptions(source: Source.server),
+          );
+          final profile = refreshed.data();
+          if (profile == null) {
+            throw StateError('User profile not found.');
+          }
+          if (profile['activeGroupTestId'] != null ||
+              profile['activeGroupTeamId'] != null ||
+              profile['activeTestId'] != data['activeTestId']) {
+            throw StateError(
+              'Active test changed or cleanup is pending. Please retry.',
+            );
+          }
+          groupId = null;
+          groupTeamId = null;
+          groupStatus = null;
+          groupReleased = true;
         }
       }
 
@@ -179,7 +222,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       if (!mounted || version != _loadVersion) return;
 
       setState(() {
+        if (groupReleased) _showGroupTest = false;
         _activeGroupTestId = groupId;
+        _activeGroupTeamId = groupTeamId;
         _groupStatus = groupStatus;
         _userName = name;
         _testNumber = number;
@@ -203,10 +248,12 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         _loading = false;
       });
       if (groupId != null) {
-        if (autoResume && widget.isActive && groupStatus == 'notStarted') {
+        if (autoResume &&
+            widget.isActive &&
+            (groupStatus == 'notStarted' || groupStatus == 'started')) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && version == _loadVersion) {
-              _openGroupLobby();
+              _openGroupTest();
             }
           });
         }
@@ -234,11 +281,13 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     }
   }
 
-  Future<void> _openGroupLobby() async {
+  Future<void> _openGroupTest() async {
     final id = _activeGroupTestId;
+    final teamId = _activeGroupTeamId;
+    final started = _groupStatus == 'started';
     if (!mounted ||
         id == null ||
-        _groupStatus != 'notStarted' ||
+        (!started && _groupStatus != 'notStarted') ||
         _loading ||
         _busy ||
         _openingTest ||
@@ -247,11 +296,17 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
+    if (started && (teamId == null || teamId.isEmpty)) {
+      _showMessage('Group Test team membership not found.');
+      return;
+    }
     setState(() => _openingTest = true);
     try {
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => GroupTestWaitingLobbyScreen(testId: id),
+          builder: (_) => started
+              ? GroupTestDashboard(testId: id, teamId: teamId!)
+              : GroupTestWaitingLobbyScreen(testId: id),
         ),
       );
     } catch (error) {
@@ -277,10 +332,10 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            if (waiting)
+            if (waiting || _groupStatus == 'started')
               ElevatedButton(
-                onPressed: _openingTest || _busy ? null : _openGroupLobby,
-                child: const Text('Go to Lobby'),
+                onPressed: _openingTest || _busy ? null : _openGroupTest,
+                child: Text(waiting ? 'Go to Lobby' : 'Resume Test'),
               )
             else
               const Text(

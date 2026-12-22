@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-
+import 'group_test_dashboard.dart';
 import '../services/group_test_lobby_service.dart';
 import '../services/group_test_creation_service.dart';
 
@@ -84,20 +84,8 @@ class _GroupTestWaitingLobbyScreenState
     }
   }
 
-  Future<void> _comingSoon() async {
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Coming Soon'),
-        content: const Text('Group Test solving is coming soon.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _startTest() async {
+    await _act(() => _service.startTest(testId: widget.testId));
   }
 
   Future<void> _exit() async {
@@ -276,12 +264,49 @@ class _GroupTestWaitingLobbyScreenState
                 return _closedScreen('This Group Test has ended.');
               }
 
+              if (status == 'started') {
+                return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                  stream: FirebaseFirestore.instance
+                      .collection('users')
+                      .doc(_uid)
+                      .snapshots(),
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return _statusScreen(
+                        Icons.error_outline,
+                        'Unable to restore Group Test.',
+                        snapshot.error.toString(),
+                      );
+                    }
+
+                    if (!snapshot.hasData) {
+                      return _loadingScreen();
+                    }
+
+                    final profile = snapshot.data!.data();
+
+                    final teamId = profile?['activeGroupTeamId']?.toString();
+
+                    if (profile?['activeGroupTestId'] != widget.testId ||
+                        teamId == null ||
+                        teamId.isEmpty) {
+                      return _closedScreen('Group Test membership not found.');
+                    }
+
+                    return GroupTestDashboard(
+                      key: ValueKey('${widget.testId}_$teamId'),
+                      testId: widget.testId,
+                      teamId: teamId,
+                    );
+                  },
+                );
+              }
+
               if (status != 'notStarted') {
                 return _statusScreen(
-                  Icons.play_circle_outline,
-                  'Group Test has started.',
-                  'Question screen navigation will be '
-                      'connected in the next stage.',
+                  Icons.error_outline,
+                  'Unknown Group Test status.',
+                  status,
                 );
               }
 
@@ -1425,7 +1450,7 @@ class _GroupTestWaitingLobbyScreenState
                             onPressed: _locked || !loaded
                                 ? null
                                 : isCreator
-                                ? (canStart ? _comingSoon : null)
+                                ? (canStart ? _startTest : null)
                                 : () => _act(
                                     () => _service.setReady(
                                       testId: widget.testId,

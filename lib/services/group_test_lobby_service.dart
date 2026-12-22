@@ -811,6 +811,115 @@ class GroupTestLobbyService {
     }
   }
 
+  Future<void> startTest({required String testId}) async {
+    final actor = _uid;
+    final groupRef = _db.collection('GroupTest').doc(testId);
+    final teamsRef = groupRef.collection('Teams');
+
+    for (int attempt = 0; attempt < 5; attempt++) {
+      final listed = await teamsRef.get(
+        const GetOptions(source: Source.server),
+      );
+
+      try {
+        await _db.runTransaction<void>((tx) async {
+          final group = (await tx.get(groupRef)).data();
+
+          if (group == null) {
+            throw StateError('Group Test not found.');
+          }
+
+          if (group['creatorUid'] != actor) {
+            throw StateError('Only the creator can start the test.');
+          }
+
+          if (group['status'] != 'notStarted') {
+            throw StateError('Group Test has already started.');
+          }
+
+          if (listed.docs.length != group['teamCount']) {
+            throw const _TeamStructureChanged();
+          }
+
+          if (listed.docs.length < 2) {
+            throw StateError('At least two nonempty teams are required.');
+          }
+
+          final teamSizes = <DocumentReference<Map<String, dynamic>>, int>{};
+
+          final participantUids = <String>{};
+
+          for (final item in listed.docs) {
+            final team = (await tx.get(item.reference)).data();
+
+            if (team == null) {
+              throw const _TeamStructureChanged();
+            }
+
+            final members = List<String>.from(team['memberUids'] ?? []);
+
+            if (members.isEmpty ||
+                members.length != team['memberCount'] ||
+                members.length > (group['teamMaxSize'] as int) ||
+                team['status'] != 'waiting') {
+              throw StateError('Invalid team configuration.');
+            }
+
+            for (final uid in members) {
+              if (!participantUids.add(uid)) {
+                throw StateError('Duplicate participant.');
+              }
+
+              final memberRef = item.reference.collection('Members').doc(uid);
+
+              final member = (await tx.get(memberRef)).data();
+
+              if (member == null || member['uid'] != uid) {
+                throw StateError('Participant record missing.');
+              }
+
+              if (uid == actor && item.id != 'Team1') {
+                throw StateError('Creator must remain in Team 1.');
+              }
+
+              if (uid != actor && member['isReady'] != true) {
+                throw StateError('All participants must be ready.');
+              }
+            }
+
+            teamSizes[item.reference] = members.length;
+          }
+
+          if (!participantUids.contains(actor) ||
+              participantUids.length != group['participantCount']) {
+            throw const _TeamStructureChanged();
+          }
+
+          // All transaction reads are completed above.
+
+          for (final entry in teamSizes.entries) {
+            tx.update(entry.key, {
+              'teamSize': entry.value,
+              'freeAttemptsPerQuestion': entry.value - 1,
+              'status': 'started',
+            });
+          }
+
+          tx.update(groupRef, {
+            'status': 'started',
+            'startedAt': FieldValue.serverTimestamp(),
+          });
+        });
+
+        return;
+      } on _TeamStructureChanged {
+        if (attempt == 4) {
+          throw StateError('Lobby is changing. Please try again.');
+        }
+      }
+    }
+  }
+
   Future<void> setReady({required String testId, required bool isReady}) =>
       _editLobby(testId, 'ready', ready: isReady);
   Future<void> renameTeam({
