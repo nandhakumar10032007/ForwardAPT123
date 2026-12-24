@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -124,24 +123,30 @@ class DailyQuestionCacheService {
     }
   }
 
+  /// True only when the cached question can be validated locally.
+  bool hasOfflineAnswer(Map<String, dynamic> question) {
+    return (question['answerType'] ?? '').toString().trim().isNotEmpty &&
+        (question['correctAnswer'] ?? '').toString().trim().isNotEmpty;
+  }
+
   Future<Map<String, dynamic>?> _loadQuestion(DateTime date) async {
     await clearExpiredCache();
 
     final prefs = await SharedPreferences.getInstance();
     final key = _questionKey(date);
 
-    // Load question from persistent local cache.
+    // Preserve older cached questions while upgrading their answer data.
+    Map<String, dynamic>? previousQuestion;
     final cached = prefs.getString(key);
-
     if (cached != null) {
       try {
         final decoded = jsonDecode(cached);
-
         if (decoded is Map<String, dynamic>) {
-          return decoded;
+          if (hasOfflineAnswer(decoded)) return decoded;
+          previousQuestion = decoded;
+        } else {
+          await prefs.remove(key);
         }
-
-        await prefs.remove(key);
       } catch (_) {
         await prefs.remove(key);
       }
@@ -149,19 +154,38 @@ class DailyQuestionCacheService {
 
     if (!isAllowedDate(date)) return null;
 
-    // Cache miss: fetch only the selected question.
-    final snapshot = await _questionsRef(date)
-        .doc(dateId(date))
-        .get(const GetOptions(source: Source.server));
-
-    if (!snapshot.exists || !isAllowedDate(date)) {
-      return null;
+    final reference = _questionsRef(date).doc(dateId(date));
+    DocumentSnapshot<Map<String, dynamic>> snapshot;
+    try {
+      snapshot = await reference.get(
+        const GetOptions(source: Source.server),
+      );
+    } on FirebaseException catch (error) {
+      if (error.code != 'unavailable' &&
+          error.code != 'deadline-exceeded' &&
+          error.code != 'network-request-failed') {
+        rethrow;
+      }
+      // Firestore may already have the complete question on this device.
+      try {
+        snapshot = await reference.get(
+          const GetOptions(source: Source.cache),
+        );
+      } on FirebaseException {
+        if (previousQuestion != null && isAllowedDate(date)) {
+          return previousQuestion;
+        }
+        rethrow;
+      }
+      if (!snapshot.exists) {
+        return isAllowedDate(date) ? previousQuestion : null;
+      }
     }
 
+    if (!snapshot.exists || !isAllowedDate(date)) return null;
     final data = snapshot.data();
-    if (data == null) return null;
+    if (data == null) return previousQuestion;
 
-    // Store only fields required by the question UI.
     final question = <String, dynamic>{
       'questionNo': (data['questionNo'] ?? '?').toString(),
       'title': (data['title'] ?? 'Question').toString(),
@@ -169,6 +193,7 @@ class DailyQuestionCacheService {
       'topic': (data['topic'] ?? 'General').toString(),
       'difficulty': (data['difficulty'] ?? '').toString(),
       'answerType': (data['answerType'] ?? '').toString(),
+      'correctAnswer': (data['correctAnswer'] ?? '').toString().trim(),
     };
 
     await prefs.setString(key, jsonEncode(question));

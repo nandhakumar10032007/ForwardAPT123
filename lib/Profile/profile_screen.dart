@@ -7,7 +7,7 @@ import 'leader_board_screen.dart';
 import 'compare_screen.dart';
 import 'avatar_picker.dart';
 import '../services/profile_cache_service.dart';
-import 'compare_screen.dart';
+import '../services/auth_session_service.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -44,6 +44,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _hasLiveAQ = false;
   String? _profileAvatar;
   bool _editingAvatar = false;
+  bool _isLoggingOut = false;
 
   int _solvedCount = 0;
   int _totalQuestions = 0;
@@ -252,6 +253,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ============================================================
 
   Future<void> _logout() async {
+    if (_isLoggingOut) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
@@ -289,10 +292,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
       },
     );
 
-    if (confirm != true || !mounted) return;
+    if (confirm != true || !mounted || _isLoggingOut) return;
+    if (uid == null || FirebaseAuth.instance.currentUser?.uid != uid) {
+      return;
+    }
 
+    _isLoggingOut = true;
     try {
+      // Sign out locally without waiting for pending network operations.
+      // The sync coordinator observes authentication changes.
+      // Keep all UID-scoped questions and SQLite submissions intact.
       await FirebaseAuth.instance.signOut();
+
+      try {
+        await AuthSessionService.instance.clearCachedSession(uid);
+      } catch (error) {
+        // Authentication has already ended; do not prevent navigation
+        // because local role-cache cleanup failed.
+        debugPrint('Logout role cache cleanup failed: $error');
+      }
 
       if (!mounted) return;
 
@@ -309,6 +327,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
           backgroundColor: Colors.red,
         ),
       );
+    } finally {
+      _isLoggingOut = false;
     }
   }
 

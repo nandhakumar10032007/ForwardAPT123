@@ -1,6 +1,8 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+
+import '../services/auth_session_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -16,119 +18,26 @@ class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController passwordController =
       TextEditingController();
 
+  final AuthSessionService _session =
+      AuthSessionService.instance;
+
   bool isLoading = false;
   bool obscurePassword = true;
-
-  // =====================================================
-  // GET CURRENT IST DATE
-  // =====================================================
-
-  String getTodayIST() {
-    final DateTime istNow = DateTime.now()
-        .toUtc()
-        .add(const Duration(hours: 5, minutes: 30));
-
-    return '${istNow.year.toString().padLeft(4, '0')}-'
-        '${istNow.month.toString().padLeft(2, '0')}-'
-        '${istNow.day.toString().padLeft(2, '0')}';
-  }
-
-  // =====================================================
-  // CHECK AND RESET STREAK ON LOGIN
-  // =====================================================
-
-  Future<void> checkStreakOnLogin(String uid) async {
-    final userRef =
-        FirebaseFirestore.instance.collection('users').doc(uid);
-
-    await FirebaseFirestore.instance.runTransaction((transaction) async {
-      final userSnapshot = await transaction.get(userRef);
-
-      if (!userSnapshot.exists) {
-        throw Exception('User profile not found.');
-      }
-
-      final userData = userSnapshot.data()!;
-      final String today = getTodayIST();
-
-      // -----------------------------------------------------
-      // AQ LOGIN REWARD: +2 ONCE PER IST CALENDAR DAY
-      // -----------------------------------------------------
-
-      final String? lastAQLoginDate =
-          userData['lastAQLoginDate']?.toString();
-
-      final int currentAQ =
-          (userData['AQ'] as num?)?.toInt() ?? 0;
-
-      final bool shouldAwardLoginAQ = lastAQLoginDate != today;
-
-      final int newAQ =
-          currentAQ + (shouldAwardLoginAQ ? 2 : 0);
-
-      // -----------------------------------------------------
-      // EXISTING STREAK CHECKING LOGIC
-      // -----------------------------------------------------
-
-      final String? lastActiveDate =
-          userData['lastActiveDate']?.toString();
-
-      final int currentStreak =
-          (userData['streak'] as num?)?.toInt() ?? 0;
-
-      int? newStreak;
-
-      // User has never solved a question.
-      if (lastActiveDate == null || lastActiveDate.isEmpty) {
-        if (currentStreak != 0) {
-          newStreak = 0;
-        }
-      } else if (lastActiveDate != today) {
-        // Calculate difference between IST calendar dates.
-        final DateTime todayDate = DateTime.parse(today);
-        final DateTime previousDate =
-            DateTime.tryParse(lastActiveDate) ?? DateTime(2000, 1, 1);
-
-        final int difference =
-            todayDate.difference(previousDate).inDays;
-
-        // Yesterday: streak is still active.
-        if (difference != 1 && (difference > 1 || difference < 0)) {
-          // More than one day: streak has expired.
-          newStreak = 0;
-        }
-      }
-
-      // -----------------------------------------------------
-      // UPDATE USER DOCUMENT
-      // -----------------------------------------------------
-
-      final Map<String, dynamic> updates = {
-        // Creates AQ automatically if it does not already exist.
-        'AQ': newAQ,
-      };
-
-      if (shouldAwardLoginAQ) {
-        updates['lastAQLoginDate'] = today;
-      }
-
-      if (newStreak != null) {
-        updates['streak'] = newStreak;
-      }
-
-      transaction.update(userRef, updates);
-    });
-  }
 
   // =====================================================
   // LOGIN
   // =====================================================
 
   Future<void> login() async {
+    // Prevent multiple simultaneous login requests.
+
+    if (isLoading) return;
+
     final String email = emailController.text.trim();
     final String password = passwordController.text;
 
     // Validate fields.
+
     if (email.isEmpty || password.isEmpty) {
       showMessage('Please enter email and password.');
       return;
@@ -139,64 +48,54 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      // 1. Login with Firebase Authentication.
-      final UserCredential credential =
-          await FirebaseAuth.instance.signInWithEmailAndPassword(
+      // AuthSessionService handles:
+      //
+      // 1. Firebase email/password authentication.
+      // 2. Online account verification.
+      // 3. Firestore user role.
+      // 4. Daily +2 login AQ.
+      // 5. Existing streak checking.
+      // 6. Saving verified role locally.
+
+      final String role = await _session.signIn(
         email: email,
         password: password,
       );
 
-      final User? user = credential.user;
+      if (!mounted) return;
 
-      if (user == null) {
-        throw Exception('Unable to login.');
-      }
+      // Clear the password after successful login.
 
-      // 2. Get user document from Firestore.
-      final DocumentSnapshot<Map<String, dynamic>> userDocument =
-          await FirebaseFirestore.instance
-              .collection('users')
-              .doc(user.uid)
-              .get();
+      passwordController.clear();
 
-      // 3. Check whether Firestore profile exists.
-      if (!userDocument.exists) {
-        await FirebaseAuth.instance.signOut();
+      // Both named routes now use AuthGate.
+      //
+      // If this LoginScreen is already inside AuthGate,
+      // the authentication listener handles navigation
+      // automatically.
 
-        if (!mounted) return;
+      final String? currentRoute =
+          ModalRoute.of(context)?.settings.name;
 
-        showMessage('User profile not found in Firestore.');
-
+      if (currentRoute == '/') {
         return;
       }
 
-      // 4. Get user data.
-      final Map<String, dynamic>? userData =
-          userDocument.data();
+      // Handle login screens opened through named routes.
 
-      final String role =
-          userData?['role']?.toString() ?? 'user';
-
-      // 5. Check streak before navigating.
-      await checkStreakOnLogin(user.uid);
-
-      if (!mounted) return;
-
-      // 6. Navigate according to role.
-      if (role == 'admin') {
-        Navigator.pushReplacementNamed(
-          context,
-          '/admin-dashboard',
-        );
-      } else {
-        Navigator.pushReplacementNamed(
-          context,
-          '/home',
-        );
-      }
+      Navigator.pushNamedAndRemoveUntil(
+        context,
+        role == 'admin'
+            ? '/admin-dashboard'
+            : '/home',
+        (route) => false,
+      );
     }
 
-    // Firebase Authentication Errors.
+    // ===================================================
+    // FIREBASE AUTHENTICATION ERRORS
+    // ===================================================
+
     on FirebaseAuthException catch (e) {
       String message = 'Login failed.';
 
@@ -215,6 +114,9 @@ class _LoginScreenState extends State<LoginScreen> {
       } else if (e.code == 'network-request-failed') {
         message =
             'Network error. Please check your internet connection.';
+      } else if (e.code == 'user-token-expired' ||
+          e.code == 'invalid-user-token') {
+        message = 'Your session has expired. Please login again.';
       }
 
       if (mounted) {
@@ -222,7 +124,44 @@ class _LoginScreenState extends State<LoginScreen> {
       }
     }
 
-    // Other Errors.
+    // ===================================================
+    // FIRESTORE AND OTHER FIREBASE ERRORS
+    // ===================================================
+
+    on FirebaseException catch (e) {
+      String message = 'Unable to verify your account.';
+
+      if (e.code == 'unavailable' ||
+          e.code == 'deadline-exceeded') {
+        message =
+            'Network error. Please check your internet connection.';
+      } else if (e.code == 'permission-denied') {
+        message = 'Unable to access your account.';
+      }
+
+      debugPrint('LOGIN FIREBASE ERROR: $e');
+
+      if (mounted) {
+        showMessage(message);
+      }
+    }
+
+    // ===================================================
+    // ACCOUNT VERIFICATION ERRORS
+    // ===================================================
+
+    on StateError catch (e) {
+      debugPrint('LOGIN SESSION ERROR: $e');
+
+      if (mounted) {
+        showMessage(e.message);
+      }
+    }
+
+    // ===================================================
+    // OTHER ERRORS
+    // ===================================================
+
     catch (e) {
       debugPrint('LOGIN ERROR: $e');
 
@@ -231,7 +170,10 @@ class _LoginScreenState extends State<LoginScreen> {
       }
     }
 
-    // Stop loading.
+    // ===================================================
+    // STOP LOADING
+    // ===================================================
+
     finally {
       if (mounted) {
         setState(() {

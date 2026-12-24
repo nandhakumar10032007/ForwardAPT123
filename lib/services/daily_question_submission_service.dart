@@ -2,6 +2,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
+import 'connectivity_service.dart';
+import 'daily_question_cache_service.dart';
+import 'offline_submission_service.dart';
+
 enum DailyAnswerStatus {
   invalidFormat,
   correct,
@@ -18,12 +22,14 @@ class DailyAnswerResult {
   final String message;
   final bool streakUpdated;
   final int aqEarned;
+  final bool isPendingSync;
 
   const DailyAnswerResult({
     required this.status,
     required this.message,
     this.streakUpdated = false,
     this.aqEarned = 0,
+    this.isPendingSync = false,
   });
 }
 
@@ -32,6 +38,10 @@ class DailyQuestionSubmissionService {
       FirebaseFirestore.instance;
 
   final FirebaseAuth _auth = FirebaseAuth.instance;
+
+  final _offline = OfflineSubmissionService.instance;
+  final _cache = DailyQuestionCacheService.instance;
+  final _connectivity = ConnectivityService.instance;
 
   static const double _epsilon = 0.0000001;
 
@@ -57,10 +67,12 @@ class DailyQuestionSubmissionService {
 
     if (user == null) return;
 
+    if (!_connectivity.isOnline ||
+        await _offline.hasPendingSubmissions(user.uid, daily: true)) return;
     await _syncExpiredStreakForUser(user.uid);
   }
 
-  Future<void> _syncExpiredStreakForUser(String uid) async {
+  Future<void> _syncExpiredStreakForUser(String uid, {DateTime? activityTime}) async {
     final userRef = _firestore.collection('users').doc(uid);
 
     // Read the user's streak information first.
@@ -76,7 +88,7 @@ class DailyQuestionSubmissionService {
 
     if (currentStreak <= 0 || lastSolvedDate.isEmpty) return;
 
-    final DateTime istNow = _nowInIst();
+    final DateTime istNow = activityTime ?? _nowInIst();
     final DateTime todayDate =
         DateTime.utc(istNow.year, istNow.month, istNow.day);
     final DateTime? parsedLastDate = DateTime.tryParse(lastSolvedDate);
@@ -134,11 +146,116 @@ class DailyQuestionSubmissionService {
     required DateTime questionDate,
     required String submittedAnswer,
   }) async {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) {
+      return const DailyAnswerResult(status: DailyAnswerStatus.notLoggedIn,
+          message: 'Please log in first.');
+    }
+    final answer = submittedAnswer.trim();
+    final submittedAt = DateTime.now().toUtc();
+    final dateId = _dateId(questionDate);
+    if (dateId.compareTo(_offline.getISTActivityDate(submittedAt)) > 0) {
+      return const DailyAnswerResult(status: DailyAnswerStatus.futureQuestion,
+          message: 'Future questions cannot be solved.');
+    }
+    if (answer.isEmpty) {
+      return const DailyAnswerResult(status: DailyAnswerStatus.invalidFormat,
+          message: 'Please enter your answer.');
+    }
+    try {
+      final question = await _cache.getQuestion(questionDate);
+      if (question == null || !_cache.hasOfflineAnswer(question)) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.error,
+            message: 'Connect to the internet to load this question’s answer data.');
+      }
+      final type = question['answerType'].toString();
+      final correct = question['correctAnswer'].toString();
+      if (!isValidFormat(answer, type)) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.invalidFormat,
+            message: 'Invalid answer format. Please try again.');
+      }
+      if (!isCorrectAnswer(answer, correct, type)) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.incorrect,
+            message: 'Incorrect answer. Try again!');
+      }
+      if (_auth.currentUser?.uid != uid) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.notLoggedIn,
+            message: 'Account changed.');
+      }
+      if (await _cache.isCachedSolved(uid: uid, date: questionDate)) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.alreadySolved,
+            message: 'Already solved.');
+      }
+      final entry = await _offline.saveSubmission(uid: uid,
+          questionId: dateId, topic: OfflineSubmissionService.dailyTopic,
+          submittedAnswer: answer, submittedAt: submittedAt, daily: true);
+      if (entry.isConfirmed) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.alreadySolved,
+            message: 'Already solved.');
+      }
+      if (_connectivity.isOnline) {
+        final pending = await _offline.loadPendingSubmissions(uid, daily: true);
+        if (pending.isNotEmpty && pending.first.submissionId == entry.submissionId) {
+          final result = await synchronizeSubmission(entry);
+          if (result.status == DailyAnswerStatus.correct ||
+              result.status == DailyAnswerStatus.alreadySolved) {
+            await _offline.markSubmissionConfirmed(uid: uid,
+                submissionId: entry.submissionId, daily: true);
+            await _cache.markSolved(uid: uid, date: questionDate);
+            await _offline.deleteConfirmedSubmission(uid: uid,
+                submissionId: entry.submissionId, daily: true);
+            return result;
+          }
+          if (result.status == DailyAnswerStatus.incorrect ||
+              result.status == DailyAnswerStatus.invalidFormat ||
+              result.status == DailyAnswerStatus.questionNotFound) {
+            await _offline.markSubmissionRejected(uid: uid,
+                submissionId: entry.submissionId, reason: result.message, daily: true);
+            return result;
+          }
+        }
+      }
+      return const DailyAnswerResult(status: DailyAnswerStatus.correct,
+          message: 'Correct answer! Saved for synchronization.', isPendingSync: true);
+    } catch (error, stack) {
+      debugPrint('Daily local submission failed: $error');
+      debugPrintStack(stackTrace: stack);
+      return const DailyAnswerResult(status: DailyAnswerStatus.error,
+          message: 'Unable to save your answer. Please try again.');
+    }
+  }
+
+  // The coordinator must process Daily Question rows in activity-time order.
+  Future<DailyAnswerResult> synchronizeSubmission(OfflineSubmission submission) async {
+    final date = DateTime.tryParse(submission.questionId);
+    if (submission.topic != OfflineSubmissionService.dailyTopic || date == null ||
+        _auth.currentUser?.uid != submission.uid) {
+      return const DailyAnswerResult(status: DailyAnswerStatus.error,
+          message: 'Invalid submission or account changed.');
+    }
+    if (submission.isConfirmed) {
+      return const DailyAnswerResult(status: DailyAnswerStatus.alreadySolved,
+          message: 'Already confirmed.');
+    }
+    if (!submission.isPending || !_connectivity.isOnline) {
+      return const DailyAnswerResult(status: DailyAnswerStatus.error,
+          message: 'Submission is not ready to synchronize.');
+    }
+    return _submitOnline(questionDate: date, submittedAnswer: submission.submittedAnswer,
+        expectedUid: submission.uid, submittedAt: submission.submittedAt);
+  }
+
+  Future<DailyAnswerResult> _submitOnline({
+    required DateTime questionDate,
+    required String submittedAnswer,
+    required String expectedUid,
+    required DateTime submittedAt,
+  }) async {
     try {
       // 1. Check logged-in user.
       final user = _auth.currentUser;
 
-      if (user == null) {
+      if (user == null || user.uid != expectedUid) {
         return const DailyAnswerResult(
           status: DailyAnswerStatus.notLoggedIn,
           message: 'Please log in first.',
@@ -155,7 +272,7 @@ class DailyQuestionSubmissionService {
       }
 
       // 2. Get current Indian Standard Time.
-      final DateTime istNow = _nowInIst();
+      final DateTime istNow = submittedAt.toUtc().add(const Duration(hours: 5, minutes: 30));
 
       final String today = _dateId(istNow);
 
@@ -169,9 +286,6 @@ class DailyQuestionSubmissionService {
 
       // If today's question is being submitted, first expire any stale
       // streak. Login should already do this, but this is a safe fallback.
-      if (selectedDateId == today) {
-        await _syncExpiredStreakForUser(user.uid);
-      }
 
       // 3. Never allow future questions.
       if (selectedDateId.compareTo(today) > 0) {
@@ -203,7 +317,7 @@ class DailyQuestionSubmissionService {
           .collection('questions')
           .doc(selectedDateId);
 
-      final questionSnapshot = await questionRef.get();
+      final questionSnapshot = await questionRef.get(const GetOptions(source: Source.server));
 
       if (!questionSnapshot.exists) {
         return const DailyAnswerResult(
@@ -278,12 +392,23 @@ class DailyQuestionSubmissionService {
       // ========================================================
 
       // Return the committed reward and streak status together.
+      final existing = await solvedRef.get(const GetOptions(source: Source.server));
+      if (existing.exists) {
+        return const DailyAnswerResult(status: DailyAnswerStatus.alreadySolved, message: 'Already solved.');
+      }
+      if (selectedDateId == today && _auth.currentUser?.uid == expectedUid) {
+        await _syncExpiredStreakForUser(expectedUid, activityTime: istNow);
+      }
       (int, bool) transactionResult;
       try {
         transactionResult =
           await _firestore.runTransaction<(int, bool)>(
         (transaction) async {
           // Read all required documents before writing.
+          if (_auth.currentUser?.uid != expectedUid) {
+            throw StateError('Account changed.');
+          }
+          final latestQuestion = await transaction.get(questionRef);
           final userSnapshot = await transaction.get(userRef);
           final solvedSnapshot = await transaction.get(solvedRef);
 
@@ -292,6 +417,16 @@ class DailyQuestionSubmissionService {
             return (0, false);
           }
 
+          if (!latestQuestion.exists || !userSnapshot.exists) {
+            throw StateError('Question or account unavailable.');
+          }
+          final latest = latestQuestion.data()!;
+          final latestType = (latest['answerType'] ?? '').toString();
+          final latestAnswer = (latest['correctAnswer'] ?? '').toString();
+          if (!isValidFormat(answer, latestType) ||
+              !isCorrectAnswer(answer, latestAnswer, latestType)) {
+            throw StateError('Question changed during submission.');
+          }
           final userData =
               userSnapshot.data() ?? <String, dynamic>{};
 
@@ -316,7 +451,11 @@ class DailyQuestionSubmissionService {
           if (isTodayQuestion) {
             solvedStatus = 'current_streak';
 
-            if (lastSolvedDate == today) {
+            if (lastSolvedDate.compareTo(today) > 0) {
+              // A newer on-time solve exists on another device. Do not rewind it.
+              // Retain the pending submission for later reconciliation.
+              throw StateError('Newer daily streak requires reconciliation.');
+            } else if (lastSolvedDate == today) {
               // Today's streak was already counted.
               newStreak = oldStreak;
             } else if (lastSolvedDate.isNotEmpty &&

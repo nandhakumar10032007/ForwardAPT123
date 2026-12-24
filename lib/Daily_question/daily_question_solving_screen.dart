@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'daily_question_calendar_screen.dart';
 import '../services/daily_question_submission_service.dart';
 import '../services/daily_question_cache_service.dart';
+import '../services/offline_submission_service.dart';
+import '../services/offline_sync_service.dart';
+import '../services/connectivity_service.dart';
 
 /// Daily Question screen with persistent monthly question caching.
 class DailyQuestionSolvingScreen extends StatefulWidget {
@@ -43,9 +48,36 @@ class _DailyQuestionSolvingScreenState
   late Future<bool> _solvedFuture;
   Stream<DocumentSnapshot<Map<String, dynamic>>>? _streakStream;
 
+  final _offline = OfflineSubmissionService.instance;
+  StreamSubscription<String>? _dailySyncSubscription;
+  StreamSubscription<InternetStatus>? _connectionSubscription;
+
   Future<bool> _loadSolved(DateTime date, String? uid) async {
     if (uid == null) return false;
+    if (await _cache.isCachedSolved(uid: uid, date: date)) return true;
+    final entry = await _offline.getSubmission(
+      uid: uid,
+      topic: OfflineSubmissionService.dailyTopic,
+      questionId: _dateId(date),
+      daily: true,
+    );
+    if (entry != null && (entry.isPending || entry.isConfirmed)) {
+      return true;
+    }
+    if (ConnectivityService.instance.isOffline) return false;
     return _cache.getSolvedStatus(uid: uid, date: date);
+  }
+
+  void _refreshSolved() {
+    if (!mounted) return;
+    final date = _selectedDate;
+    final uid = _user?.uid;
+    setState(() {
+      _solvedFuture = _loadSolved(date, uid).catchError((Object error) {
+        debugPrint('Daily solved refresh failed: $error');
+        return false;
+      });
+    });
   }
 
   void _loadDate(DateTime date) {
@@ -73,6 +105,17 @@ class _DailyQuestionSolvingScreenState
     if (uid != null) {
       _streakStream = FirebaseFirestore.instance.collection('users').doc(uid).snapshots();
     }
+    _dailySyncSubscription = OfflineSyncService.instance.dailyCacheChangedStream
+        .listen((changedUid) {
+      if (mounted && _user?.uid == changedUid) {
+        _refreshSolved();
+      }
+    });
+    _connectionSubscription = ConnectivityService.instance.statusStream
+        .listen((status) {
+      if (!mounted || status != InternetStatus.online || _isSubmitting) return;
+      setState(() => _loadDate(_selectedDate));
+    });
     _syncDailyQuestionsStreak();
   }
 
@@ -96,6 +139,8 @@ class _DailyQuestionSolvingScreenState
 
   @override
   void dispose() {
+    unawaited(_dailySyncSubscription?.cancel());
+    unawaited(_connectionSubscription?.cancel());
     _answerController.dispose();
     super.dispose();
   }
@@ -171,20 +216,26 @@ class _DailyQuestionSolvingScreenState
 
       if (result.status == DailyAnswerStatus.correct ||
           result.status == DailyAnswerStatus.alreadySolved) {
-        await _rememberSolved(submittedUid, submittedDate);
+        if (!result.isPendingSync) {
+          await _rememberSolved(submittedUid, submittedDate);
+        }
         if (mounted && _user?.uid == submittedUid &&
             _dateId(_selectedDate) == _dateId(submittedDate)) {
           setState(() {
-  _solvedFuture = Future<bool>.value(true);
-});
+            _solvedFuture = Future<bool>.value(true);
+          });
         }
       }
-      if (!mounted) return;
+      if (!mounted || _user?.uid != submittedUid ||
+          _dateId(_selectedDate) != _dateId(submittedDate)) return;
 
       switch (result.status) {
         case DailyAnswerStatus.correct:
           _answerController.clear();
-          _showCorrectAnswerPopup(aqEarned: result.aqEarned);
+          _showCorrectAnswerPopup(
+            aqEarned: result.aqEarned,
+            isPendingSync: result.isPendingSync,
+          );
           break;
 
         case DailyAnswerStatus.incorrect:
@@ -217,7 +268,9 @@ class _DailyQuestionSolvingScreenState
         Colors.red,
       );
     } finally {
-      if (mounted) setState(() => _isSubmitting = false);
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
     }
   }
 
@@ -243,7 +296,7 @@ class _DailyQuestionSolvingScreenState
   // CORRECT ANSWER POPUP
   // ============================================================
 
-  void _showCorrectAnswerPopup({int aqEarned = 0}) {
+  void _showCorrectAnswerPopup({int aqEarned = 0, bool isPendingSync = false}) {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -279,7 +332,14 @@ class _DailyQuestionSolvingScreenState
                   height: 1.5,
                 ),
               ),
-              if (aqEarned > 0) ...[
+              if (isPendingSync) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'AQ pending sync',
+                  style: TextStyle(color: _muted, fontSize: 15,
+                      fontWeight: FontWeight.w700),
+                ),
+              ] else if (aqEarned > 0) ...[
                 const SizedBox(height: 12),
                 Text('+$aqEarned AQ',
                     style: const TextStyle(color: Color(0xFF15803D),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import '../Group_test/group_test_home_screen.dart';
 import '../Group_test/group_test_dashboard.dart';
 import '../Group_test/group_test_waiting_lobby_screen.dart';
 import '../services/custom_test_session_service.dart';
+import '../services/connectivity_service.dart';
 import '../services/group_test_session_service.dart';
 import 'custom_test_dashboard.dart';
 import 'custom_test_history_screen.dart';
@@ -31,6 +33,15 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   static const Color _border = Color(0xFFE7E8EE);
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+
+  final ConnectivityService _connectivity = ConnectivityService.instance;
+  StreamSubscription<InternetStatus>? _connectionSubscription;
+  bool _offline = false;
+
+  bool _isNetworkError(Object error) => error is TimeoutException ||
+      (error is FirebaseException && const {
+        'unavailable', 'deadline-exceeded', 'network-request-failed',
+      }.contains(error.code));
 
   Set<String> _selectedTopics = Topics.all.toSet();
 
@@ -77,6 +88,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   bool get _created => _activeTestId != null;
 
   bool get _locked =>
+      _offline ||
       _loading ||
       _busy ||
       _created ||
@@ -105,7 +117,34 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _offline = _connectivity.isOffline;
+    _connectionSubscription = _connectivity.statusStream.listen((status) {
+      if (!mounted) return;
+      if (status == InternetStatus.offline) {
+        ++_loadVersion;
+        setState(() {
+          _offline = true;
+          _loading = false;
+          _loadError = null;
+        });
+      } else if (status == InternetStatus.online && _offline) {
+        setState(() {
+          _offline = false;
+          _loading = true;
+        });
+        if (!_busy && !_openingTest && widget.isActive) {
+          unawaited(_loadUserData());
+        }
+      }
+    });
     _loadUserData();
+  }
+
+  @override
+  void dispose() {
+    ++_loadVersion;
+    _connectionSubscription?.cancel();
+    super.dispose();
   }
 
   @override
@@ -122,6 +161,16 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
   Future<void> _loadUserData({bool autoResume = true}) async {
     final version = ++_loadVersion;
+    if (_connectivity.isOffline) {
+      if (mounted) {
+        setState(() {
+          _offline = true;
+          _loading = false;
+          _loadError = null;
+        });
+      }
+      return;
+    }
     if (mounted) {
       setState(() {
         _loading = true;
@@ -130,6 +179,17 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     }
 
     try {
+      if (!_connectivity.isInitialized) {
+        await _connectivity.initialize();
+      }
+      if (!mounted || version != _loadVersion) return;
+      if (_connectivity.isOffline) {
+        setState(() {
+          _offline = true;
+          _loading = false;
+        });
+        return;
+      }
       final userRef = _userRef;
 
       final snapshot = await userRef.get(
@@ -251,6 +311,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
           _duration = (testData['durationMinutes'] as num).toInt();
         }
 
+        _offline = false;
         _loading = false;
       });
       if (groupId != null) {
@@ -282,8 +343,10 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
 
       setState(() {
         _loading = false;
-        _loadError = error.toString();
+        _offline = _isNetworkError(error);
+        _loadError = _offline ? null : error.toString();
       });
+      if (_offline) _connectivity.reportNetworkFailure();
     }
   }
 
@@ -292,6 +355,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
     final teamId = _activeGroupTeamId;
     final started = _groupStatus == 'started';
     if (!mounted ||
+        _offline ||
         id == null ||
         (!started && _groupStatus != 'notStarted') ||
         _loading ||
@@ -316,7 +380,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         ),
       );
     } catch (error) {
-      if (mounted) _showMessage(error.toString());
+      if (mounted) _showMessage(_isNetworkError(error)
+            ? 'Connect to the internet to access Custom Tests.'
+            : error.toString());
     } finally {
       if (mounted) {
         await _loadUserData(autoResume: false);
@@ -362,7 +428,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   // Start once, or resume without changing the original start timestamp.
   Future<void> _startOrResumeTest() async {
     final id = _activeTestId;
-    if (id == null ||
+    if (_offline || id == null ||
         _activeGroupTestId != null ||
         _busy ||
         _loading ||
@@ -397,7 +463,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       );
     } catch (error) {
       if (mounted) {
-        _showMessage(error.toString());
+        _showMessage(_isNetworkError(error)
+            ? 'Connect to the internet to access Custom Tests.'
+            : error.toString());
       }
     } finally {
       if (mounted) {
@@ -667,7 +735,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       }
     } catch (error) {
       if (mounted) {
-        _showMessage(error.toString());
+        _showMessage(_isNetworkError(error)
+            ? 'Connect to the internet to access Custom Tests.'
+            : error.toString());
         await _loadUserData();
       }
     } finally {
@@ -701,7 +771,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   // ==========================================================
 
   Future<void> _resetTest() async {
-    if (_busy || _loading || _loadError != null) return;
+    if (_offline || _busy || _loading || _loadError != null) return;
 
     if (!_created) {
       _restoreDefaults();
@@ -733,7 +803,7 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       },
     );
 
-    if (confirmed != true || !mounted || _busy) return;
+    if (confirmed != true || !mounted || _busy || _offline) return;
 
     setState(() => _busy = true);
 
@@ -798,7 +868,9 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       }
     } catch (error) {
       if (mounted) {
-        _showMessage(error.toString());
+        _showMessage(_isNetworkError(error)
+            ? 'Connect to the internet to access Custom Tests.'
+            : error.toString());
         await _loadUserData();
       }
     } finally {
@@ -907,9 +979,11 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
         child: Column(
           children: [
             _buildHeader(),
-            if (_activeGroupTestId == null) _buildTestTabs(),
+            if (_offline || _activeGroupTestId == null) _buildTestTabs(),
             Expanded(
-              child: _loading
+              child: _offline
+                  ? _buildOfflineMessage()
+                  : _loading
                   ? const Center(
                       child: CircularProgressIndicator(color: _primary),
                     )
@@ -964,6 +1038,27 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
   // HEADER
   // ==========================================================
 
+  Widget _buildOfflineMessage() {
+    return const Center(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.wifi_off_rounded, size: 48, color: _muted),
+            SizedBox(height: 16),
+            Text("You're Offline", style: TextStyle(
+              color: _text, fontSize: 20, fontWeight: FontWeight.w700,
+            )),
+            SizedBox(height: 8),
+            Text('Connect to the internet to access Custom Tests.',
+              textAlign: TextAlign.center, style: TextStyle(color: _muted)),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildTestTabs() {
     return Container(
       color: Colors.white,
@@ -982,7 +1077,8 @@ class _CustomTestHomeScreenState extends State<CustomTestHomeScreen> {
       color: Colors.white,
       child: InkWell(
         onTap:
-            _loading ||
+            _offline ||
+                _loading ||
                 _busy ||
                 _openingTest ||
                 _loadError != null ||

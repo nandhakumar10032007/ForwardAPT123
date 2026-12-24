@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../services/answer_submission_service.dart';
 import '../services/question_cache_service.dart';
+import '../services/connectivity_service.dart';
+import '../services/offline_sync_service.dart';
 
 class QuestionDetailedViewScreen extends StatefulWidget {
   final String questionId;
@@ -60,35 +64,134 @@ class _QuestionDetailedViewScreenState
           .collection('questions')
           .doc(widget.questionId);
 
-  DocumentReference<Map<String, dynamic>>? get _solvedReference {
-    final user = _user;
-
-    if (user == null) return null;
-
-    final topic = widget.topic?.trim() ?? '';
-    if (topic.isEmpty) return null;
-
-    return FirebaseFirestore.instance
-        .collection('users')
-        .doc(user.uid)
-        .collection('solved')
-        .doc(topic)
-        .collection('questions')
-        .doc(widget.questionId);
-  }
-
-  late Stream<DocumentSnapshot<Map<String, dynamic>>> _questionStream;
-  Stream<DocumentSnapshot<Map<String, dynamic>>>? _solvedStream;
+  final _cache = QuestionCacheService.instance;
+  final _connectivity = ConnectivityService.instance;
+  final _sync = OfflineSyncService.instance;
+  StreamSubscription<String>? _cacheSubscription;
+  StreamSubscription<InternetStatus>? _connectionSubscription;
+  Map<String, dynamic>? _questionData;
+  bool _isSolved = false;
+  bool _isStatusLoading = true;
+  bool _isQuestionLoading = true;
+  bool _questionLoadFailed = false;
+  int _loadVersion = 0;
 
   @override
   void initState() {
     super.initState();
-    _initializeStreams();
+    _cacheSubscription = _sync.cacheChangedStream.listen((uid) {
+      if (uid == _user?.uid) {
+        unawaited(_refreshSolved());
+      }
+    });
+    _connectionSubscription = _connectivity.statusStream.listen((status) {
+      if (status == InternetStatus.online && _questionData == null) {
+        unawaited(_loadQuestion());
+      }
+    });
+    unawaited(_loadQuestion());
   }
 
-  void _initializeStreams() {
-    _questionStream = _questionReference.snapshots();
-    _solvedStream = _solvedReference?.snapshots();
+  bool _validLoad(int version, String? uid) =>
+      mounted && version == _loadVersion && _user?.uid == uid;
+
+  Future<void> _refreshSolved() async {
+    final uid = _user?.uid;
+    final version = _loadVersion;
+    final topic = widget.topic?.trim() ?? '';
+    final id = widget.questionId;
+    if (uid == null || topic.isEmpty) return;
+    try {
+      final solved = await _cache.isQuestionSolved(
+        uid: uid, topic: topic, documentId: id,
+      );
+      if (!_validLoad(version, uid)) return;
+      setState(() {
+        _isSolved = solved;
+        _isStatusLoading = false;
+      });
+    } catch (error) {
+      debugPrint('Solved status cache error: $error');
+      if (_validLoad(version, uid)) {
+        setState(() => _isStatusLoading = false);
+      }
+    }
+  }
+
+  Future<void> _loadQuestion() async {
+    final version = ++_loadVersion;
+    final uid = _user?.uid;
+    final topic = widget.topic?.trim() ?? '';
+    final id = widget.questionId;
+    try {
+      if (uid == null || topic.isEmpty) {
+        throw StateError('Question or user unavailable');
+      }
+      final cached = await _cache.getQuestion(
+        uid: uid, topic: topic, documentId: id,
+      );
+      if (!_validLoad(version, uid)) return;
+      if (cached != null) {
+        setState(() {
+          _questionData = {
+            ...cached,
+            'questionNo': cached['number'],
+            'question': cached['description'],
+          };
+          _isQuestionLoading = false;
+          _questionLoadFailed = false;
+        });
+      }
+      await _refreshSolved();
+      if (!_validLoad(version, uid)) return;
+      if (cached != null && _cache.hasOfflineAnswer(cached)) return;
+      if (!_connectivity.isInitialized) {
+        await _connectivity.initialize();
+      }
+      if (!_validLoad(version, uid)) return;
+      if (!_connectivity.isOnline) {
+        if (cached == null) throw StateError('Question unavailable offline');
+        return;
+      }
+      final document = await _questionReference
+          .get(const GetOptions(source: Source.server))
+          .timeout(const Duration(seconds: 10));
+      if (!_validLoad(version, uid)) return;
+      if (!document.exists) {
+        setState(() {
+          _questionData = null;
+          _isQuestionLoading = false;
+          _questionLoadFailed = false;
+        });
+        return;
+      }
+      final data = document.data()!;
+      await _cache.mergeQuestions(uid, [{
+        'documentId': id,
+        'topic': topic,
+        'number': (data['questionNo'] ?? widget.questionNo ?? '').toString(),
+        'title': (data['title'] ?? widget.title ?? 'Question').toString(),
+        'description': (data['question'] ?? widget.question ?? '').toString(),
+        'difficulty': (data['difficulty'] ?? widget.difficulty ?? '').toString(),
+        'answerType': (data['answerType'] ?? widget.answerType ?? '').toString(),
+        'correctAnswer': (data['correctAnswer'] ?? '').toString(),
+      }]);
+      if (!_validLoad(version, uid)) return;
+      setState(() {
+        _questionData = data;
+        _isQuestionLoading = false;
+        _questionLoadFailed = false;
+      });
+    } catch (error) {
+      debugPrint('Question load error: $error');
+      if (_validLoad(version, uid)) {
+        setState(() {
+          _isQuestionLoading = false;
+          _isStatusLoading = false;
+          _questionLoadFailed = _questionData == null;
+        });
+      }
+    }
   }
 
   @override
@@ -96,12 +199,24 @@ class _QuestionDetailedViewScreenState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.questionId != widget.questionId ||
         oldWidget.topic != widget.topic) {
-      _initializeStreams();
+      _questionData = null;
+      _isSolved = false;
+      _isQuestionLoading = true;
+      _isStatusLoading = true;
+      _questionLoadFailed = false;
+      _answerController.clear();
+      _answerLabel = 'Enter your answer';
+      _isAnswerInvalid = false;
+      _isSubmitting = false;
+      unawaited(_loadQuestion());
     }
   }
 
   @override
   void dispose() {
+    _loadVersion++;
+    _cacheSubscription?.cancel();
+    _connectionSubscription?.cancel();
     _answerController.dispose();
     _answerFocusNode.dispose();
     super.dispose();
@@ -226,22 +341,17 @@ class _QuestionDetailedViewScreenState
         submittedAnswer: submittedAnswer,
       );
 
-      // Cache only a successful submission. A local storage failure
-      // must not turn a successful Firebase submission into an error.
-      if (result.status == AnswerSubmissionStatus.correct &&
-          submissionUid != null && submissionTopic.isNotEmpty) {
-        try {
-          await QuestionCacheService.instance.markQuestionSolved(
-            uid: submissionUid,
-            topic: submissionTopic,
-            documentId: submissionQuestionId,
-          );
-        } catch (error) {
-          debugPrint('Question cache update failed: $error');
-        }
+      // The submission service owns confirmed and pending cache writes.
+      // Never promote a locally solved answer to confirmed here.
+      if (!mounted || _user?.uid != submissionUid ||
+          (widget.topic ?? '') != submissionTopic ||
+          widget.questionId != submissionQuestionId) return;
+      if (result.status == AnswerSubmissionStatus.correct) {
+        await _refreshSolved();
       }
-
-      if (!mounted) return;
+      if (!mounted || _user?.uid != submissionUid ||
+          (widget.topic ?? '') != submissionTopic ||
+          widget.questionId != submissionQuestionId) return;
 
       setState(() {
         _isSubmitting = false;
@@ -262,7 +372,7 @@ class _QuestionDetailedViewScreenState
             _answerLabel = 'Correct answer!';
           });
 
-          _showCorrectAnswerPopup(result.aqEarned);
+          _showCorrectAnswerPopup(result.aqEarned, pending: result.isPendingSync);
           break;
 
         case AnswerSubmissionStatus.incorrect:
@@ -292,7 +402,9 @@ class _QuestionDetailedViewScreenState
           break;
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _user?.uid != submissionUid ||
+          widget.questionId != submissionQuestionId ||
+          (widget.topic ?? '') != submissionTopic) return;
 
       setState(() {
         _isSubmitting = false;
@@ -312,7 +424,7 @@ class _QuestionDetailedViewScreenState
   // CORRECT ANSWER POPUP
   // ============================================================
 
-  void _showCorrectAnswerPopup(int aqEarned) {
+  void _showCorrectAnswerPopup(int aqEarned, {bool pending = false}) {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -355,7 +467,7 @@ class _QuestionDetailedViewScreenState
 
               const SizedBox(height: 12),
               Text(
-                '+$aqEarned AQ',
+                pending ? 'AQ pending sync' : '+$aqEarned AQ',
                 style: const TextStyle(
                   color: Color(0xFF15803D),
                   fontSize: 24,
@@ -502,15 +614,15 @@ class _QuestionDetailedViewScreenState
       case 'mixednumber':
         return const _AnswerTypeInfo(
           label: 'Mixed Fraction',
-          format: 'Whole number followed by a fraction',
-          example: '5 1/2',
+          format: 'Whole number-fraction (a-b/c)',
+          example: '5-1/2',
         );
 
       case 'radio':
       case 'ratio':
         return const _AnswerTypeInfo(
           label: 'Ratio',
-          format: 'Two values separated by a colon (a:b)',
+          format: 'Two or more values separated by colons',
           example: '5:17',
         );
 
@@ -520,6 +632,15 @@ class _QuestionDetailedViewScreenState
           label: 'Exponent',
           format: 'Base^exponent',
           example: '2^3',
+        );
+
+      case 'squareroot':
+      case 'sqrt':
+      case 'root':
+        return const _AnswerTypeInfo(
+          label: 'Square Root',
+          format: 'Square root with optional coefficient',
+          example: '√7',
         );
 
       case 'integer':
@@ -711,38 +832,28 @@ class _QuestionDetailedViewScreenState
         ),
       ),
       body: SafeArea(
-        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: _questionStream,
-          builder: (context, questionSnapshot) {
-            if (questionSnapshot.hasError) {
+        child: Builder(
+          builder: (context) {
+            if (_isQuestionLoading) {
+              return const Center(
+                child: CircularProgressIndicator(color: _primary),
+              );
+            }
+            if (_questionLoadFailed) {
               return _messageState(
                 icon: Icons.cloud_off_rounded,
                 title: 'Could Not Load Question',
                 message: 'Please check your connection and try again.',
               );
             }
-
-            if (questionSnapshot.connectionState ==
-                    ConnectionState.waiting &&
-                !questionSnapshot.hasData) {
-              return const Center(
-                child: CircularProgressIndicator(
-                  color: _primary,
-                ),
-              );
-            }
-
-            final document = questionSnapshot.data;
-
-            if (document == null || !document.exists) {
+            final data = _questionData;
+            if (data == null) {
               return _messageState(
                 icon: Icons.search_off_rounded,
                 title: 'Question Not Found',
                 message: 'This question may have been removed.',
               );
             }
-
-            final data = document.data() ?? <String, dynamic>{};
 
             final questionNo =
                 data['questionNo'] ?? widget.questionNo ?? '?';
@@ -762,17 +873,8 @@ class _QuestionDetailedViewScreenState
             final answerType =
                 (data['answerType'] ?? widget.answerType ?? '').toString();
 
-            return StreamBuilder<
-                DocumentSnapshot<Map<String, dynamic>>>(
-              stream: _solvedStream,
-              builder: (context, solvedSnapshot) {
-                final isSolved =
-                    solvedSnapshot.hasData && solvedSnapshot.data!.exists;
-
-                final isStatusLoading = _user != null &&
-                    solvedSnapshot.connectionState ==
-                        ConnectionState.waiting &&
-                    !solvedSnapshot.hasData;
+            final isSolved = _isSolved;
+            final isStatusLoading = _isStatusLoading;
 
                 return SingleChildScrollView(
                   physics: const BouncingScrollPhysics(),
@@ -806,8 +908,6 @@ class _QuestionDetailedViewScreenState
                     ],
                   ),
                 );
-              },
-            );
           },
         ),
       ),
@@ -940,7 +1040,7 @@ class _QuestionDetailedViewScreenState
         border: Border.all(color: const Color(0xFFE5E6EB)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.025),
+            color: Colors.black.withValues(alpha: 0.025),
             blurRadius: 12,
             offset: const Offset(0, 4),
           ),
@@ -1057,7 +1157,7 @@ class _QuestionDetailedViewScreenState
         vertical: 6,
       ),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.10),
+        color: color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(

@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import '../screens/question_detailed_view_screen.dart';
 import '../Topics.dart';
 import '../services/question_cache_service.dart';
+import '../services/connectivity_service.dart';
+import '../services/offline_sync_service.dart';
 import 'widgets/home_filter_widget.dart';
 import '../Profile/profile_screen.dart';
 import '../Profile/avatar_picker.dart';
@@ -39,6 +41,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSubscription;
   final _cache = QuestionCacheService.instance;
+  final _connectivity = ConnectivityService.instance;
+  final _sync = OfflineSyncService.instance;
+  StreamSubscription<String>? _cacheSubscription;
+  StreamSubscription<InternetStatus>? _connectionSubscription;
+  StreamSubscription<OfflineSyncResult>? _syncSubscription;
+  Future<void>? _solvedRefresh;
   final Set<String> _searchedTopics = {};
   String? _syncedUid;
   Future<void> _loadQueue = Future<void>.value();
@@ -49,6 +57,20 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
 
     _listenToUser();
+    _cacheSubscription = _sync.cacheChangedStream.listen((uid) {
+      if (mounted && FirebaseAuth.instance.currentUser?.uid == uid) {
+        _refreshFromCache();
+      }
+    });
+    _connectionSubscription = _connectivity.statusStream.listen((status) {
+      if (mounted) _refreshFromCache();
+    });
+    _syncSubscription = _sync.resultStream.listen((result) {
+      if (mounted && result.uid == FirebaseAuth.instance.currentUser?.uid) {
+        _refreshFromCache();
+      }
+    });
+    _sync.setQuestionFetcher(_fetchReplacementQuestions);
     _loadRandomUnsolvedQuestions();
   }
 
@@ -80,6 +102,8 @@ class _HomeScreenState extends State<HomeScreen> {
         _streak = streak < 0 ? 0 : streak;
         _profileAvatar = ProfileAvatars.normalize(data?['profileAvatar']);
       });
+    }, onError: (Object error) {
+      debugPrint('User profile stream: $error');
     });
   }
 
@@ -132,13 +156,180 @@ class _HomeScreenState extends State<HomeScreen> {
       'topic': topic,
       'difficulty': difficulty.isEmpty ? 'Easy' : difficulty,
       'answerType': (data['answerType'] ?? '').toString(),
+      'correctAnswer': (data['correctAnswer'] ?? '').toString(),
     };
+  }
+
+  bool _isDefaultView(String topic, String difficulty, String status,
+      String search) => topic == 'All Topics' && difficulty == 'All' &&
+      status == 'Unsolved' && search.isEmpty;
+
+  Future<List<Map<String, dynamic>>> _readLocalView(String uid,
+      String topic, String difficulty, String status, String search) async {
+    final defaultView = _isDefaultView(topic, difficulty, status, search);
+    if (defaultView) return _cache.loadActiveBatch(uid);
+    return _cache.getFilteredQuestions(
+      uid: uid, topic: topic, difficulty: difficulty, status: status,
+      search: search, activeBatchOnly: !_connectivity.isOnline,
+    );
+  }
+
+  void _refreshFromCache() {
+    final request = _requestId;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    _loadQueue = _loadQueue.then((_) async {
+      if (!mounted || request != _requestId ||
+          FirebaseAuth.instance.currentUser?.uid != uid) return;
+      try {
+        final result = await _readLocalView(uid, _selectedTopic,
+            _selectedDifficulty, _selectedStatus, _searchController.text.trim());
+        if (!mounted || request != _requestId ||
+            FirebaseAuth.instance.currentUser?.uid != uid) return;
+        setState(() {
+          _questions = result;
+          _isLoadingQuestions = false;
+          _questionLoadError = null;
+        });
+      } catch (error) {
+        debugPrint('Cache refresh failed: $error');
+      }
+    });
+  }
+
+  Future<void> _refreshServerSolved(String uid) async {
+    if (_syncedUid == uid) return;
+    final running = _solvedRefresh;
+    if (running != null) return running;
+    final operation = _readServerSolved(uid);
+    _solvedRefresh = operation;
+    try {
+      await operation;
+    } finally {
+      _solvedRefresh = null;
+    }
+  }
+
+  Future<void> _readServerSolved(String uid) async {
+    final snapshots = await Future.wait(Topics.all.map((t) =>
+        FirebaseFirestore.instance.collection('users').doc(uid)
+            .collection('solved').doc(t).collection('questions')
+            .get(const GetOptions(source: Source.server))
+            .timeout(const Duration(seconds: 10))));
+    final ids = <String>{};
+    for (var i = 0; i < Topics.all.length; i++) {
+      for (final doc in snapshots[i].docs) {
+        ids.add(_cache.createQuestionKey(Topics.all[i], doc.id));
+      }
+    }
+    await _cache.reconcileConfirmedSolvedIds(uid, ids);
+    _syncedUid = uid;
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchReplacementQuestions({
+    required String uid,
+    required int requiredCount,
+    required Set<String> excludedQuestionKeys,
+  }) async {
+    bool active() => mounted && _connectivity.isOnline &&
+        FirebaseAuth.instance.currentUser?.uid == uid;
+    if (requiredCount <= 0 || !active()) return [];
+    await _refreshServerSolved(uid);
+    final excluded = <String>{...excludedQuestionKeys,
+      ...await _cache.loadSolvedIds(uid)};
+    final result = <Map<String, dynamic>>[];
+    void consider(Map<String, dynamic> question) {
+      if (result.length < requiredCount && _cache.hasOfflineAnswer(question) &&
+          excluded.add(_cache.questionKey(question))) {
+        result.add(question);
+      }
+    }
+    // Reuse eligible cached records before spending Firestore reads.
+    final stored = await _cache.loadQuestions(uid);
+    stored.shuffle(Random());
+    for (final question in stored) {
+      consider(question);
+    }
+    final topics = Topics.all.toList()..shuffle(Random());
+    final cursors = <String, String>{};
+    final exhausted = <String>{};
+    while (active() && result.length < requiredCount &&
+        exhausted.length < topics.length) {
+      for (final topic in topics) {
+        if (!active() || result.length >= requiredCount) break;
+        if (exhausted.contains(topic)) continue;
+        Query<Map<String, dynamic>> query =
+            _topicQuestions(topic).orderBy(FieldPath.documentId);
+        if (cursors.containsKey(topic)) {
+          query = query.startAfter([cursors[topic]!]);
+        }
+        final page = await query.limit(min(5, requiredCount - result.length))
+            .get(const GetOptions(source: Source.server))
+            .timeout(const Duration(seconds: 10));
+        if (!active()) return [];
+        if (page.docs.isEmpty) {
+          exhausted.add(topic);
+          continue;
+        }
+        cursors[topic] = page.docs.last.id;
+        for (final doc in page.docs) {
+          consider(_questionData(topic, doc));
+        }
+      }
+    }
+    return active() ? result : [];
   }
 
   Future<void> _loadBatch(int request, String topic, String difficulty,
       String status, String search) async {
-    final user = FirebaseAuth.instance.currentUser;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     bool active() => mounted && request == _requestId &&
+        FirebaseAuth.instance.currentUser?.uid == uid;
+    if (uid == null) {
+      if (active()) {
+        setState(() {
+          _questions = [];
+          _isLoadingQuestions = false;
+          _questionLoadError = 'Please log in to view questions.';
+        });
+      }
+      return;
+    }
+    try {
+      final local = await _readLocalView(uid, topic, difficulty, status, search);
+      if (!active()) return;
+      setState(() {
+        _questions = local;
+        _isLoadingQuestions = false;
+        _questionLoadError = null;
+      });
+      if (!_connectivity.isInitialized) await _connectivity.initialize();
+      if (!active()) return;
+      if (!_connectivity.isOnline) return;
+      if (_isDefaultView(topic, difficulty, status, search)) {
+        // The coordinator alone owns active-batch removal and refill.
+        await _sync.synchronize();
+        final refreshed = await _cache.loadActiveBatch(uid);
+        if (!active()) return;
+        setState(() => _questions = refreshed);
+      } else {
+        await _loadOnlineFiltered(request, topic, difficulty, status, search);
+      }
+    } catch (error) {
+      debugPrint('Question loading failed: $error');
+      if (!active()) return;
+      setState(() {
+        _isLoadingQuestions = false;
+        _questionLoadError = _questions.isEmpty
+            ? 'Could not load questions. Please try again.' : null;
+      });
+    }
+  }
+
+  Future<void> _loadOnlineFiltered(int request, String topic, String difficulty,
+      String status, String search) async {
+    final user = FirebaseAuth.instance.currentUser;
+    bool active() => mounted && _connectivity.isOnline && request == _requestId &&
         FirebaseAuth.instance.currentUser?.uid == user?.uid;
     if (user == null) {
       if (active()) setState(() {
@@ -154,22 +345,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _cache.getFilteredQuestions(uid: uid, topic: topic,
             difficulty: difficulty, status: mode, search: search);
     try {
-      // Synchronize authoritative solved IDs once per Home session.
-      if (_syncedUid != uid) {
-        _searchedTopics.clear();
-        final snapshots = await Future.wait(Topics.all.map((t) =>
-          FirebaseFirestore.instance.collection('users').doc(uid)
-              .collection('solved').doc(t).collection('questions')
-              .get(const GetOptions(source: Source.server))));
-        final ids = <String>{};
-        for (var i = 0; i < Topics.all.length; i++) {
-          for (final doc in snapshots[i].docs) {
-            ids.add(_cache.createQuestionKey(Topics.all[i], doc.id));
-          }
-        }
-        await _cache.saveSolvedIds(uid, ids);
-        _syncedUid = uid;
-      }
+      await _refreshServerSolved(uid);
       if (!active()) return;
       final solvedIds = await _cache.loadSolvedIds(uid);
       final stored = await _cache.loadQuestions(uid);
@@ -263,6 +439,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 'topic': t,
                 'difficulty': d.isEmpty ? 'Easy' : d,
                 'answerType': (data['answerType'] ?? '').toString(),
+      'correctAnswer': (data['correctAnswer'] ?? '').toString(),
               }]);
             }
           }
@@ -278,10 +455,10 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (error, stackTrace) {
       debugPrint('Error loading questions: $error');
       debugPrintStack(stackTrace: stackTrace);
-      if (!active()) return;
+      if (!mounted || request != _requestId) return;
       List<Map<String, dynamic>> fallback = [];
-      try { fallback = await filtered(status); } catch (_) {}
-      if (!active()) return;
+      try { fallback = await _readLocalView(uid, topic, difficulty, status, search); } catch (_) {}
+      if (!mounted || request != _requestId) return;
       setState(() {
         _questions = fallback;
         _isLoadingQuestions = false;
@@ -293,27 +470,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _refreshVisibleSolvedStatuses(
       Map<String, dynamic> question) async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
     final topic = question['topic'].toString();
     final id = question['documentId'].toString();
     try {
-      final doc = await FirebaseFirestore.instance.collection('users')
-          .doc(user.uid).collection('solved').doc(topic)
-          .collection('questions').doc(id)
-          .get(const GetOptions(source: Source.server));
-      if (doc.exists) {
-        await _cache.markQuestionSolved(uid: user.uid,
-            topic: topic, documentId: id);
-      }
-      if (!mounted || FirebaseAuth.instance.currentUser?.uid != user.uid) return;
+      final solved = await _cache.isQuestionSolved(
+          uid: uid, topic: topic, documentId: id);
+      if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
       setState(() {
         for (final q in _questions) {
           if (q['topic'] == topic && q['documentId'] == id) {
-            q['isSolved'] = doc.exists;
+            q['isSolved'] = solved;
           }
         }
       });
+      if (_connectivity.isOnline) {
+        unawaited(_sync.synchronize().then<void>((_) {}, onError: (Object e) {
+          debugPrint('Synchronization request failed: $e');
+        }));
+      }
     } catch (error) {
       debugPrint('Error refreshing solved status: $error');
     }
@@ -333,6 +509,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _searchDebounce?.cancel();
     _userSubscription?.cancel();
+    _cacheSubscription?.cancel();
+    _connectionSubscription?.cancel();
+    _syncSubscription?.cancel();
+    _sync.clearQuestionFetcher();
     _searchController.dispose();
     super.dispose();
   }
